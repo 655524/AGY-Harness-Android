@@ -95,8 +95,17 @@ class ProotCommandBuilder(private val context: Context) {
 
         cmd += "/usr/bin/env"
         cmd += "-i"
+        // Ensure persistent XDG & Gemini directories exist inside rootfs so OAuth login survives restarts
+        listOf("root/.gemini", "root/.config", "root/.local/share", "root/.local/state", "root/.cache").forEach { rel ->
+            File(rootfs, rel).mkdirs()
+        }
+
         cmd += "HOME=/root"
         cmd += "USER=root"
+        cmd += "XDG_CONFIG_HOME=/root/.config"
+        cmd += "XDG_DATA_HOME=/root/.local/share"
+        cmd += "XDG_STATE_HOME=/root/.local/state"
+        cmd += "XDG_CACHE_HOME=/root/.cache"
         cmd += "LANG=C.UTF-8"
         cmd += "TERM=xterm-256color"
         cmd += "PATH=/root/.local/bin:/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

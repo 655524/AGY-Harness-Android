@@ -6,7 +6,8 @@ import kotlinx.serialization.Serializable
 data class AuthStatus(
     val authenticated: Boolean = false,
     val mode: String = "none",
-    val email: String? = null
+    val email: String? = null,
+    val checking: Boolean = false
 )
 
 @Serializable

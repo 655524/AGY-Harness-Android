@@ -179,7 +179,13 @@ fun ChatScreen(
                         )
                         Text(
                             text = if (isConnected) {
-                                "本地 Bridge 已连接 · ${if (authStatus.authenticated) authStatus.email ?: authStatus.mode else "未登录"}"
+                                "本地 Bridge 已连接 · ${
+                                    when {
+                                        authStatus.authenticated -> authStatus.email ?: authStatus.mode
+                                        authStatus.checking -> "正在恢复登录状态..."
+                                        else -> "未登录"
+                                    }
+                                }"
                             } else runtimeState.statusMessage,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isConnected) colors.accent else colors.labelSecondary,
@@ -308,6 +314,16 @@ fun ChatScreen(
                             }
                         )
                     }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            } else if (authStatus.checking) {
+                AppleSectionCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "正在恢复已保存的 Google 登录状态，请稍候...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.padding(14.dp)
+                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
             } else if (!authStatus.authenticated) {

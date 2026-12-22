@@ -242,7 +242,8 @@ object BridgeClient {
                 _authStatus.value = AuthStatus(
                     authenticated = obj["authenticated"]?.jsonPrimitive?.booleanOrNull ?: false,
                     mode = obj["mode"]?.jsonPrimitive?.contentOrNull ?: "none",
-                    email = obj["email"]?.jsonPrimitive?.contentOrNull
+                    email = obj["email"]?.jsonPrimitive?.contentOrNull,
+                    checking = obj["checking"]?.jsonPrimitive?.booleanOrNull ?: false
                 )
             }
             "oauth.open_url" -> {

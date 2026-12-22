@@ -71,6 +71,9 @@ class MainActivity : ComponentActivity() {
 
         EnvironmentInstaller.refreshInitialStatus(applicationContext)
         BridgeClient.init(applicationContext)
+        if (EnvironmentInstaller.state.value.isCompleted && !AgentRuntimeService.state.value.isRunning) {
+            runCatching { AgentRuntimeService.start(applicationContext) }
+        }
 
         setContent {
             var themeMode by remember { mutableStateOf(ThemeMode.SYSTEM) }

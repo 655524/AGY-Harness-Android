@@ -281,6 +281,8 @@ async function main() {
   const workspaceFs = new WorkspaceFs(roots);
   const oauthBridge = new OAuthBridge(broadcast);
   oauthBridge.startUnixSocket();
+  // Warm up saved login status asynchronously right on container boot
+  oauthBridge.refreshAuthStatus().catch(() => {});
 
   const terminalShell = new TerminalShell(broadcast, roots[0]);
   const acpClient = new AcpClient({
@@ -317,10 +319,10 @@ async function main() {
 
     try {
       if (req.method === 'GET' && url.pathname === '/api/health') {
-        return sendJson(200, { ok: true, auth: oauthBridge.getAuthStatus(), roots: workspaceFs.listRoots() });
+        return sendJson(200, { ok: true, auth: oauthBridge.getCachedAuthStatus(), roots: workspaceFs.listRoots() });
       }
       if (req.method === 'GET' && url.pathname === '/api/auth/status') {
-        return sendJson(200, oauthBridge.getAuthStatus());
+        return sendJson(200, await oauthBridge.refreshAuthStatus());
       }
       if (req.method === 'GET' && url.pathname === '/api/auth/usage') {
         const usage = await fetchAgyUsage();
@@ -380,7 +382,11 @@ async function main() {
     verifyRequest: (req) => req.url === '/ws' && isAuthorized(req),
     onConnection: (ws) => {
       clients.add(ws);
-      ws.sendJson({ type: 'oauth.status', ...oauthBridge.getAuthStatus() });
+      const cached = oauthBridge.getCachedAuthStatus();
+      ws.sendJson({ type: 'oauth.status', ...cached });
+      if (!cached.authenticated && !cached.checking) {
+        oauthBridge.refreshAuthStatus().catch(() => {});
+      }
 
       ws.on('message', async (raw) => {
         let msg;
