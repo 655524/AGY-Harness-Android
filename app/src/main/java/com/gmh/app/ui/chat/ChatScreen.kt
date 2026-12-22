@@ -1,6 +1,7 @@
 package com.gmh.app.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -11,27 +12,31 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +44,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +53,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,13 +64,20 @@ import androidx.compose.ui.unit.dp
 import com.gmh.app.core.runtime.AgentRuntimeService
 import com.gmh.app.core.runtime.EnvironmentInstaller
 import com.gmh.app.core.runtime.RuntimeState
+import com.gmh.app.core.security.WorkspacePolicyStore
 import com.gmh.app.data.remote.BridgeClient
 import com.gmh.app.data.remote.ChatMessage
+import com.gmh.app.ui.components.UsageQuotaPanel
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.sakana.liquidglass.morph.LiquidGlassAnchoredMorphPopover
+import com.sakana.liquidglass.motion.AnchorBoundsPx
+import com.sakana.liquidglass.motion.MorphIconMotion
+import com.sakana.liquidglass.motion.MorphTriggerStyle
+import com.sakana.liquidglass.motion.morphTriggerVisibility
+import com.sakana.liquidglass.motion.toAnchorBoundsPx
 import com.sakana.liquidglass.primitives.AppleGlassRow
 import com.sakana.liquidglass.primitives.AppleGlassTextField
 import com.sakana.liquidglass.primitives.ApplePrimaryButton
-import com.sakana.liquidglass.primitives.AppleSecondaryButton
 import com.sakana.liquidglass.primitives.AppleSectionCard
 import com.sakana.liquidglass.primitives.LiquidPulseOrb
 import com.sakana.liquidglass.surface.LiquidGlassCircleButton
@@ -75,9 +90,31 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private data class ModelPresetOption(
+    val id: String,
+    val shortLabel: String,
+    val title: String,
+    val subtitle: String
+)
+
+private val GEMINI_4_MODELS = listOf(
+    ModelPresetOption("auto", "Auto", "Auto", "由 Antigravity 自动选择最佳模型"),
+    ModelPresetOption("gemini-4-neon", "4 Neon", "Gemini 4 Neon", "Google AI Pro 默认主力模型"),
+    ModelPresetOption("gemini-4-neon-xhigh", "4 Neon XHigh", "Gemini 4 Neon · XHigh", "超高深度思考档位"),
+    ModelPresetOption("gemini-4-carbon", "4 Carbon", "Gemini 4 Carbon", "复杂推理与工程任务"),
+    ModelPresetOption("gemini-helium", "Helium", "Gemini Helium", "超快响应轻量模型"),
+    ModelPresetOption("gemini-4-hydrogen", "4 Hydrogen", "Gemini 4 Hydrogen", "均衡通用模型")
+)
+
+private fun shortModelLabel(modelId: String): String {
+    return GEMINI_4_MODELS.firstOrNull { it.id == modelId }?.shortLabel
+        ?: modelId.removePrefix("gemini-").ifBlank { "Auto" }
+}
+
 @Composable
 fun ChatScreen(
     runtimeState: RuntimeState,
+    policyStore: WorkspacePolicyStore,
     onShowToast: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -102,6 +139,9 @@ fun ChatScreen(
     val authStatus by BridgeClient.authStatus.collectAsState()
     val usageState by BridgeClient.usageState.collectAsState()
     val isLoadingUsage by BridgeClient.isLoadingUsage.collectAsState()
+    val contextWindow by BridgeClient.contextWindow.collectAsState()
+    val policySettings by policyStore.settingsFlow.collectAsState(initial = null)
+    val selectedModel = policySettings?.selectedModel ?: "auto"
 
     val activeSession = remember(sessions, activeSessionId) {
         sessions.firstOrNull { it.id == activeSessionId }
@@ -110,10 +150,24 @@ fun ChatScreen(
 
     var inputText by remember { mutableStateOf("") }
     var authCodeInput by remember { mutableStateOf("") }
+
+    // Anchored Liquid Glass Morph Popover states
     var showSessionPicker by remember { mutableStateOf(false) }
+    var showUsagePopover by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
+
+    var historyAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
+    var usageAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
+    var modelAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
+
+    LaunchedEffect(showUsagePopover, isConnected) {
+        if (showUsagePopover && isConnected && !isLoadingUsage) {
+            BridgeClient.fetchUsage()
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Scrollable chat content recorded into chatBackdrop for the sibling floating composer & session sheet
+        // Scrollable chat content recorded into chatBackdrop for the sibling floating composer & morph popovers
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -122,7 +176,7 @@ fun ChatScreen(
                     top = statusBarTop + 12.dp,
                     start = 16.dp,
                     end = 16.dp,
-                    bottom = composerBottomPadding + 78.dp
+                    bottom = composerBottomPadding + 114.dp
                 )
         ) {
             // Header
@@ -157,14 +211,35 @@ fun ChatScreen(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     // Inside layerBackdrop(chatBackdrop): pass backdrop = null to prevent recursive layer draw
                     LiquidGlassCircleButton(
                         backdrop = null,
-                        icon = Icons.Rounded.History,
-                        contentDescription = "历史对话与额度",
+                        icon = Icons.Rounded.DataUsage,
+                        contentDescription = "上下文与剩余额度",
                         crystalClear = true,
-                        onClick = { showSessionPicker = true }
+                        modifier = Modifier
+                            .onGloballyPositioned { usageAnchor = it.toAnchorBoundsPx() }
+                            .morphTriggerVisibility(showUsagePopover, MorphIconMotion.GearSpin),
+                        onClick = {
+                            showSessionPicker = false
+                            showModelPicker = false
+                            showUsagePopover = true
+                        }
+                    )
+                    LiquidGlassCircleButton(
+                        backdrop = null,
+                        icon = Icons.Rounded.History,
+                        contentDescription = "历史对话",
+                        crystalClear = true,
+                        modifier = Modifier
+                            .onGloballyPositioned { historyAnchor = it.toAnchorBoundsPx() }
+                            .morphTriggerVisibility(showSessionPicker, MorphIconMotion.OrbPulse),
+                        onClick = {
+                            showUsagePopover = false
+                            showModelPicker = false
+                            showSessionPicker = true
+                        }
                     )
                     LiquidGlassCircleButton(
                         backdrop = null,
@@ -332,7 +407,7 @@ fun ChatScreen(
             }
         }
 
-        // Sibling Floating Liquid Glass Composer: sits cleanly above LiquidGlassBottomNavBar and rises with IME keyboard
+        // Sibling Floating Liquid Glass Composer with Inline Model Switcher Pill
         LiquidGlassSurface(
             backdrop = chatBackdrop,
             shape = RoundedCornerShape(26.dp),
@@ -342,248 +417,327 @@ fun ChatScreen(
                 .padding(start = 14.dp, end = 14.dp, bottom = composerBottomPadding)
                 .fillMaxWidth()
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                AppleGlassTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = "让 Gemini 在工作区读写文件或执行任务...",
-                    singleLine = false,
-                    maxLines = 4,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                if (isGenerating) {
-                    LiquidGlassCircleButton(
-                        backdrop = null,
-                        icon = Icons.Rounded.Stop,
-                        contentDescription = "停止",
-                        iconTint = colors.destructive,
-                        onClick = { BridgeClient.cancelPrompt() }
+                // Compact Model Switcher Bar inside the composer
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .onGloballyPositioned { modelAnchor = it.toAnchorBoundsPx() }
+                            .morphTriggerVisibility(showModelPicker, MorphIconMotion.PillPress)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.accentSoftBg.copy(alpha = if (colors.isDark) 0.55f else 0.72f))
+                            .border(
+                                width = 0.7.dp,
+                                color = colors.accent.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    showUsagePopover = false
+                                    showSessionPicker = false
+                                    showModelPicker = true
+                                }
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = shortModelLabel(selectedModel),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.labelPrimary,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "切换模型",
+                            tint = colors.labelSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "${contextWindow.usedPercent}% ctx",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.labelTertiary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    showSessionPicker = false
+                                    showModelPicker = false
+                                    showUsagePopover = true
+                                }
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
-                } else {
-                    LiquidGlassCircleButton(
-                        backdrop = null,
-                        icon = Icons.Rounded.ArrowUpward,
-                        contentDescription = "发送",
-                        iconTint = if (isConnected && inputText.isNotBlank()) colors.accent else colors.labelTertiary,
-                        onClick = {
-                            if (isConnected && inputText.isNotBlank()) {
-                                BridgeClient.sendPrompt(inputText)
-                                inputText = ""
+                }
+
+                // Input Field + Send/Stop Button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppleGlassTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = "让 Gemini 在工作区读写文件或执行任务...",
+                        singleLine = false,
+                        maxLines = 4,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (isGenerating) {
+                        LiquidGlassCircleButton(
+                            backdrop = null,
+                            icon = Icons.Rounded.Stop,
+                            contentDescription = "停止",
+                            iconTint = colors.destructive,
+                            onClick = { BridgeClient.cancelPrompt() }
+                        )
+                    } else {
+                        LiquidGlassCircleButton(
+                            backdrop = null,
+                            icon = Icons.Rounded.ArrowUpward,
+                            contentDescription = "发送",
+                            iconTint = if (isConnected && inputText.isNotBlank()) colors.accent else colors.labelTertiary,
+                            onClick = {
+                                if (isConnected && inputText.isNotBlank()) {
+                                    BridgeClient.sendPrompt(inputText)
+                                    inputText = ""
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
 
-        // Sibling Liquid Glass Session Switcher & Quick Quota Overlay (outside layerBackdrop(chatBackdrop))
-        if (showSessionPicker) {
+        // 1) Anchored Liquid Glass Morph Popover: Context Window + Usage Quota
+        LiquidGlassAnchoredMorphPopover(
+            visible = showUsagePopover,
+            anchorBounds = usageAnchor,
+            backdrop = chatBackdrop,
+            expandedWidth = 336.dp,
+            expandedHeight = 450.dp,
+            expandedCornerRadius = 26.dp,
+            scrimAlphaBoost = true,
+            triggerStyle = MorphTriggerStyle.CircleGlass,
+            onDismiss = { showUsagePopover = false }
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.52f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { showSessionPicker = false }
-                    )
-                    .padding(
-                        top = statusBarTop + 20.dp,
-                        start = 16.dp,
-                        end = 16.dp,
-                        bottom = navBarBottom + 104.dp
-                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
             ) {
-                LiquidGlassSurface(
-                    backdrop = chatBackdrop,
-                    shape = RoundedCornerShape(28.dp),
-                    crystalClear = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(0.86f)
-                        .align(Alignment.TopCenter)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
+                UsageQuotaPanel(
+                    contextWindow = contextWindow,
+                    usageState = usageState,
+                    isConnected = isConnected,
+                    isLoadingUsage = isLoadingUsage,
+                    onRefreshUsage = {
+                        scope.launch {
+                            BridgeClient.fetchUsage()
+                                .onFailure { onShowToast("查询失败：${it.message}") }
+                        }
+                    }
+                )
+            }
+        }
+
+        // 2) Anchored Liquid Glass Morph Popover: Multi-Session History Switcher
+        LiquidGlassAnchoredMorphPopover(
+            visible = showSessionPicker,
+            anchorBounds = historyAnchor,
+            backdrop = chatBackdrop,
+            expandedWidth = 336.dp,
+            expandedHeight = 460.dp,
+            expandedCornerRadius = 26.dp,
+            scrimAlphaBoost = true,
+            triggerStyle = MorphTriggerStyle.CircleGlass,
+            onDismiss = { showSessionPicker = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Text(
+                        text = "历史对话（${sessions.size}）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.labelPrimary
+                    )
+                    ApplePrimaryButton(
+                        text = "新建",
+                        icon = Icons.Rounded.Add,
+                        verticalPadding = 7.dp,
+                        onClick = {
+                            if (!isGenerating) {
+                                BridgeClient.createNewSession()
+                                showSessionPicker = false
+                                onShowToast("已开启新会话")
+                            }
+                        }
+                    )
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(sessions, key = { it.id }) { session ->
+                        val isCurrent = session.id == activeSessionId
+                        AppleGlassRow(
+                            onClick = {
+                                if (!isGenerating) {
+                                    BridgeClient.selectSession(session.id)
+                                    showSessionPicker = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isCurrent) colors.accentSoftBg.copy(alpha = 0.55f) else Color.Transparent)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = session.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isCurrent) colors.accent else colors.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${session.messages.size} 条消息 · ${timeFormatter.format(Date(session.updatedAtMs))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.labelSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        BridgeClient.deleteSession(session.id)
+                                        onShowToast("已删除会话")
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "删除会话",
+                                        tint = colors.destructive
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) Anchored Liquid Glass Morph Popover: Composer Model Switcher
+        LiquidGlassAnchoredMorphPopover(
+            visible = showModelPicker,
+            anchorBounds = modelAnchor,
+            backdrop = chatBackdrop,
+            expandedWidth = 286.dp,
+            expandedHeight = 352.dp,
+            expandedCornerRadius = 24.dp,
+            scrimAlphaBoost = true,
+            triggerStyle = MorphTriggerStyle.PillCapsule,
+            onDismiss = { showModelPicker = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "切换模型（Gemini 4）",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.labelPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+                GEMINI_4_MODELS.forEach { option ->
+                    val isSelected = selectedModel == option.id
+                    AppleGlassRow(
+                        onClick = {
+                            showModelPicker = false
+                            scope.launch {
+                                policyStore.setSelectedModel(option.id)
+                                if (isConnected) BridgeClient.updateModel(option.id)
+                                onShowToast("已切换模型：${option.title}")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isSelected) colors.accentSoftBg.copy(alpha = 0.55f) else Color.Transparent)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "历史对话（${sessions.size}）",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.labelPrimary
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ApplePrimaryButton(
-                                    text = "新建",
-                                    icon = Icons.Rounded.Add,
-                                    verticalPadding = 7.dp,
-                                    onClick = {
-                                        if (!isGenerating) {
-                                            BridgeClient.createNewSession()
-                                            showSessionPicker = false
-                                            onShowToast("已开启新会话")
-                                        }
-                                    }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) colors.accent else colors.labelPrimary
                                 )
-                                LiquidGlassCircleButton(
-                                    backdrop = null,
-                                    icon = Icons.Rounded.Close,
-                                    contentDescription = "关闭",
-                                    onClick = { showSessionPicker = false }
+                                Text(
+                                    text = option.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.labelSecondary
                                 )
                             }
-                        }
-
-                        // Compact Quota Card inside Session Sheet
-                        AppleSectionCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "模型剩余额度（agy usage）",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.labelPrimary
-                                    )
-                                    AppleSecondaryButton(
-                                        text = if (isLoadingUsage) "查询中..." else "刷新额度",
-                                        icon = Icons.Rounded.Refresh,
-                                        verticalPadding = 6.dp,
-                                        onClick = {
-                                            if (isConnected && !isLoadingUsage) {
-                                                scope.launch {
-                                                    BridgeClient.fetchUsage()
-                                                        .onFailure { onShowToast("查询失败：${it.message}") }
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                                val u = usageState
-                                if (u == null) {
-                                    Text(
-                                        text = if (isConnected) "点击「刷新额度」实时查询当前 Google AI Pro 剩余配额。" else "请先启动本地 Bridge 服务。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.labelSecondary
-                                    )
-                                } else if (!u.ok) {
-                                    Text(
-                                        text = u.error ?: u.raw.ifBlank { "暂无法获取额度" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.destructive
-                                    )
-                                } else if (u.lines.isNotEmpty()) {
-                                    u.lines.take(4).forEach { line ->
-                                        Text(
-                                            text = line.raw,
-                                            fontFamily = FontFamily.Monospace,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.labelPrimary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        line.remainingPercent?.let { pct ->
-                                            LinearProgressIndicator(
-                                                progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                                color = if (pct < 20f) colors.destructive else colors.accent,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Text(
-                                        text = u.raw.ifBlank { "已连接，未返回额度条目" },
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.labelSecondary
-                                    )
-                                }
-                            }
-                        }
-
-                        // Session List
-                        LazyColumn(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(sessions, key = { it.id }) { session ->
-                                val isCurrent = session.id == activeSessionId
-                                AppleGlassRow(
-                                    onClick = {
-                                        if (!isGenerating) {
-                                            BridgeClient.selectSession(session.id)
-                                            showSessionPicker = false
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(if (isCurrent) colors.accentSoftBg.copy(alpha = 0.55f) else Color.Transparent)
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Text(
-                                                text = session.title,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (isCurrent) colors.accent else colors.labelPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${session.messages.size} 条消息 · ${timeFormatter.format(Date(session.updatedAtMs))}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.labelSecondary
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                BridgeClient.deleteSession(session.id)
-                                                onShowToast("已删除会话")
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "删除会话",
-                                                tint = colors.destructive
-                                            )
-                                        }
-                                    }
-                                }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "已选中",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }

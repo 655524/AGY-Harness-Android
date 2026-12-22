@@ -40,13 +40,13 @@ function stripAnsi(str) {
   return String(str || '').replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
 }
 
-function fetchAgyUsage() {
+function execAgy(args, timeout = 25_000) {
   return new Promise((resolve) => {
     execFile(
       'agy',
-      ['usage'],
+      args,
       {
-        timeout: 25_000,
+        timeout,
         env: {
           ...process.env,
           AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
@@ -54,39 +54,212 @@ function fetchAgyUsage() {
         }
       },
       (err, stdout, stderr) => {
-        const cleanOut = stripAnsi(stdout);
-        const cleanErr = stripAnsi(stderr);
-        const combined = cleanOut || cleanErr;
-        if (err && !cleanOut) {
-          resolve({
-            ok: false,
-            raw: combined,
-            lines: [],
-            error: cleanErr || err.message || '无法查询额度',
-            fetchedAtMs: Date.now()
-          });
-          return;
-        }
-        const rawLines = combined
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l.length > 0);
-        const lines = rawLines.map((line) => {
-          const pctMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
-          const remainingPercent = pctMatch ? Math.max(0, Math.min(100, Number(pctMatch[1]))) : null;
-          const label = line.split(/\s{2,}|\t|:/)[0]?.trim() || line;
-          return { label, raw: line, remainingPercent };
-        });
         resolve({
-          ok: true,
-          raw: combined,
-          lines,
-          error: null,
-          fetchedAtMs: Date.now()
+          ok: !err,
+          stdout: stripAnsi(stdout),
+          stderr: stripAnsi(stderr),
+          error: err ? (stripAnsi(stderr) || err.message) : null
         });
       }
     );
   });
+}
+
+function formatResetCountdown(rawReset) {
+  if (!rawReset) return '';
+  const s = String(rawReset).trim();
+  if (!s) return '';
+  if (/^resets?\s+in/i.test(s)) return s;
+  const ts = Date.parse(s);
+  if (!Number.isNaN(ts)) {
+    const diffMs = ts - Date.now();
+    if (diffMs <= 0) return 'Resets soon';
+    const totalMin = Math.floor(diffMs / 60_000);
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const mins = totalMin % 60;
+    if (days > 0) return hours > 0 ? `Resets in ${days}d ${hours}h` : `Resets in ${days}d`;
+    if (hours > 0) return mins > 0 ? `Resets in ${hours}h ${mins}m` : `Resets in ${hours}h`;
+    return `Resets in ${Math.max(1, mins)}m`;
+  }
+  return s.startsWith('Resets') ? s : `Resets ${s}`;
+}
+
+function normalizePercent(val) {
+  if (val === null || val === undefined) return null;
+  const n = Number(val);
+  if (Number.isNaN(n)) return null;
+  // Handle 0..1 fractions vs 0..100 percentages
+  if (n > 0 && n <= 1 && String(val).includes('.')) {
+    return Math.round(n * 100);
+  }
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function extractGroupsFromJson(parsed) {
+  const groupsMap = new Map();
+  const addItem = (groupName, label, remainingPercent, resetText) => {
+    const g = groupName || 'Gemini Models';
+    if (!groupsMap.has(g)) groupsMap.set(g, []);
+    groupsMap.get(g).push({
+      label: label || 'Quota limit',
+      remainingPercent,
+      resetText: formatResetCountdown(resetText)
+    });
+  };
+
+  const list = Array.isArray(parsed)
+    ? parsed
+    : (parsed?.quotas || parsed?.groups || parsed?.models || parsed?.limits || parsed?.items || []);
+
+  if (Array.isArray(list)) {
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const groupName = entry.group || entry.modelGroup || entry.name || entry.label || entry.model || 'Gemini Models';
+      if (Array.isArray(entry.limits || entry.windows || entry.quotas)) {
+        const sub = entry.limits || entry.windows || entry.quotas;
+        for (const item of sub) {
+          const pct = normalizePercent(
+            item.remainingPercent ?? item.remaining_percent ?? item.remainingFraction ?? item.remaining ?? item.percentLeft
+          );
+          const lbl = item.label || item.window || item.type || item.name || 'Limit';
+          const rst = item.resetIn || item.resetsIn || item.resetAt || item.resetTime || item.reset_at || '';
+          addItem(groupName, lbl, pct, rst);
+        }
+      } else {
+        const pct = normalizePercent(
+          entry.remainingPercent ?? entry.remaining_percent ?? entry.remainingFraction ?? entry.remaining ?? entry.percentLeft
+        );
+        const lbl = entry.window || entry.limitType || entry.limit || entry.type || 'Limit';
+        const rst = entry.resetIn || entry.resetsIn || entry.resetAt || entry.resetTime || entry.reset_at || '';
+        if (pct !== null || rst) {
+          addItem(groupName, lbl, pct, rst);
+        }
+      }
+    }
+  }
+
+  return Array.from(groupsMap.entries()).map(([name, limits]) => ({ name, limits }));
+}
+
+function extractGroupsFromText(cleanText) {
+  const rawLines = cleanText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  const groupsMap = new Map();
+  let currentGroup = 'Gemini Models';
+
+  for (const line of rawLines) {
+    const pctMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (!pctMatch) {
+      // Potential group header line
+      if (/gemini|claude|gpt|model|pro|flash|credit/i.test(line) && line.length < 48) {
+        currentGroup = line.replace(/:$/, '').trim();
+      }
+      continue;
+    }
+
+    const pct = Math.max(0, Math.min(100, Math.round(Number(pctMatch[1]))));
+    let groupName = currentGroup;
+    if (/claude|gpt|third[- ]party/i.test(line)) {
+      groupName = 'Claude and GPT models';
+    } else if (/gemini/i.test(line)) {
+      groupName = 'Gemini Models';
+    }
+
+    let limitLabel = 'Quota limit';
+    if (/weekly|7d|week/i.test(line)) limitLabel = 'Weekly limit';
+    else if (/5h|5-hour|5 hour|five[- ]hour/i.test(line)) limitLabel = '5h limit';
+    else if (/daily|24h|day/i.test(line)) limitLabel = 'Daily limit';
+    else {
+      const prefix = line.split(/\s{2,}|\t|:/)[0]?.trim();
+      if (prefix && prefix.length < 36) limitLabel = prefix;
+    }
+
+    let resetText = '';
+    const resetMatch = line.match(/(resets?\s+(?:in\s+)?[^,|)\]]+)/i);
+    if (resetMatch) {
+      resetText = formatResetCountdown(resetMatch[1].trim());
+    } else {
+      const isoMatch = line.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?/);
+      if (isoMatch) resetText = formatResetCountdown(isoMatch[0]);
+    }
+
+    if (!groupsMap.has(groupName)) groupsMap.set(groupName, []);
+    groupsMap.get(groupName).push({
+      label: limitLabel,
+      remainingPercent: pct,
+      resetText
+    });
+  }
+
+  return {
+    rawLines,
+    groups: Array.from(groupsMap.entries()).map(([name, limits]) => ({ name, limits }))
+  };
+}
+
+async function fetchAgyUsage() {
+  // Try JSON output first for structured quota buckets
+  const jsonRes = await execAgy(['usage', '--json']);
+  if (jsonRes.ok && jsonRes.stdout) {
+    try {
+      const parsed = JSON.parse(jsonRes.stdout);
+      const groups = extractGroupsFromJson(parsed);
+      if (groups.length > 0) {
+        const lines = groups.flatMap((g) =>
+          g.limits.map((l) => ({
+            label: `${g.name} · ${l.label}`,
+            raw: `${g.name} — ${l.label}: ${l.remainingPercent ?? '?'}% left${l.resetText ? ` (${l.resetText})` : ''}`,
+            remainingPercent: l.remainingPercent
+          }))
+        );
+        return {
+          ok: true,
+          raw: jsonRes.stdout,
+          lines,
+          groups,
+          error: null,
+          fetchedAtMs: Date.now()
+        };
+      }
+    } catch {
+      // Fall through to plain-text agy usage
+    }
+  }
+
+  // Fallback to plain-text `agy usage`
+  const textRes = await execAgy(['usage']);
+  const combined = textRes.stdout || textRes.stderr;
+  if (!textRes.ok && !textRes.stdout) {
+    return {
+      ok: false,
+      raw: combined,
+      lines: [],
+      groups: [],
+      error: textRes.error || '无法查询额度',
+      fetchedAtMs: Date.now()
+    };
+  }
+
+  const { rawLines, groups } = extractGroupsFromText(combined);
+  const lines = rawLines.map((line) => {
+    const pctMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
+    const remainingPercent = pctMatch ? Math.max(0, Math.min(100, Number(pctMatch[1]))) : null;
+    const label = line.split(/\s{2,}|\t|:/)[0]?.trim() || line;
+    return { label, raw: line, remainingPercent };
+  });
+
+  return {
+    ok: true,
+    raw: combined,
+    lines,
+    groups,
+    error: null,
+    fetchedAtMs: Date.now()
+  };
 }
 
 async function main() {

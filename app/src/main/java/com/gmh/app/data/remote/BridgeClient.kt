@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -74,6 +75,9 @@ object BridgeClient {
     private val _isLoadingUsage = MutableStateFlow(false)
     val isLoadingUsage: StateFlow<Boolean> = _isLoadingUsage.asStateFlow()
 
+    private val _contextWindow = MutableStateFlow(ContextWindowStats())
+    val contextWindow: StateFlow<ContextWindowStats> = _contextWindow.asStateFlow()
+
     private val _pendingPermission = MutableStateFlow<PermissionRequestEvent?>(null)
     val pendingPermission: StateFlow<PermissionRequestEvent?> = _pendingPermission.asStateFlow()
 
@@ -104,6 +108,21 @@ object BridgeClient {
             _activeSessionId.value = latest.id
             _messages.value = latest.messages
         }
+        recomputeEstimatedContextWindow(_messages.value)
+    }
+
+    private fun recomputeEstimatedContextWindow(msgs: List<ChatMessage>) {
+        val convTokens = msgs.sumOf { msg ->
+            val chars = msg.text.length + msg.thought.length + msg.toolCalls.sumOf { it.title.length + it.detail.length }
+            (chars / 2.6f).toInt().coerceAtLeast(1)
+        }
+        val instTokens = if (msgs.isNotEmpty() || _connected.value) 18_400 else 0
+        _contextWindow.value = ContextWindowStats(
+            instructionsTokens = instTokens,
+            conversationTokens = convTokens,
+            totalLimit = 512_000,
+            isEstimated = true
+        )
     }
 
     private fun ensureActiveSession(): ChatSession {
@@ -178,9 +197,11 @@ object BridgeClient {
             .build()
 
         webSocket = okHttp.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
                 _connected.value = true
-                // Resume active session on backend if it already has an ACP session ID
+                if (_contextWindow.value.isEstimated) {
+                    recomputeEstimatedContextWindow(_messages.value)
+                }
                 val active = _sessions.value.firstOrNull { it.id == _activeSessionId.value }
                 if (active?.acpSessionId != null) {
                     sendWsJson(buildJsonObject {
@@ -190,11 +211,11 @@ object BridgeClient {
                 }
             }
 
-            override fun onMessage(ws: WebSocket, text: String) {
+            override fun onMessage(webSocket: WebSocket, text: String) {
                 handleWsEvent(text)
             }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 _connected.value = false
                 if (shouldReconnect) {
                     scope.launch {
@@ -204,7 +225,7 @@ object BridgeClient {
                 }
             }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 _connected.value = false
             }
         })
@@ -232,6 +253,21 @@ object BridgeClient {
                 val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull
                 if (!sid.isNullOrBlank()) {
                     syncActiveSessionMessages(_messages.value, acpSessionIdOverride = sid)
+                }
+            }
+            "chat.usage" -> {
+                val total = obj["totalTokens"]?.jsonPrimitive?.intOrNull ?: 0
+                val limit = obj["contextLimit"]?.jsonPrimitive?.intOrNull ?: 512_000
+                val inst = obj["instructionsTokens"]?.jsonPrimitive?.intOrNull ?: 0
+                if (total > 0) {
+                    val effectiveInst = if (inst > 0) inst else (total * 0.45f).toInt().coerceAtMost(24_000)
+                    val conv = (total - effectiveInst).coerceAtLeast(0)
+                    _contextWindow.value = ContextWindowStats(
+                        instructionsTokens = effectiveInst,
+                        conversationTokens = conv,
+                        totalLimit = limit.coerceAtLeast(32_000),
+                        isEstimated = false
+                    )
                 }
             }
             "chat.delta" -> {
@@ -262,6 +298,9 @@ object BridgeClient {
                 _isGenerating.value = false
                 val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull
                 syncActiveSessionMessages(_messages.value, acpSessionIdOverride = sid)
+                if (_contextWindow.value.isEstimated) {
+                    recomputeEstimatedContextWindow(_messages.value)
+                }
             }
             "chat.session_reset" -> {
                 val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull
@@ -328,6 +367,9 @@ object BridgeClient {
         )
         _messages.value = updatedMessages
         syncActiveSessionMessages(updatedMessages)
+        if (_contextWindow.value.isEstimated) {
+            recomputeEstimatedContextWindow(updatedMessages)
+        }
         _isGenerating.value = true
         sendWsJson(buildJsonObject {
             put("type", JsonPrimitive("chat.prompt"))
@@ -345,6 +387,7 @@ object BridgeClient {
         if (_isGenerating.value) return
         val current = _sessions.value.firstOrNull { it.id == _activeSessionId.value }
         if (current != null && current.messages.isEmpty()) {
+            recomputeEstimatedContextWindow(emptyList())
             if (_connected.value) {
                 sendWsJson(buildJsonObject { put("type", JsonPrimitive("chat.new_session")) })
             }
@@ -354,6 +397,7 @@ object BridgeClient {
         _sessions.value = listOf(created) + _sessions.value
         _activeSessionId.value = created.id
         _messages.value = emptyList()
+        recomputeEstimatedContextWindow(emptyList())
         persistSessionsAsync()
         if (_connected.value) {
             sendWsJson(buildJsonObject { put("type", JsonPrimitive("chat.new_session")) })
@@ -365,6 +409,7 @@ object BridgeClient {
         val target = _sessions.value.firstOrNull { it.id == sessionId } ?: return
         _activeSessionId.value = target.id
         _messages.value = target.messages
+        recomputeEstimatedContextWindow(target.messages)
         if (_connected.value) {
             if (!target.acpSessionId.isNullOrBlank()) {
                 sendWsJson(buildJsonObject {
@@ -385,6 +430,7 @@ object BridgeClient {
             _sessions.value = listOf(fresh)
             _activeSessionId.value = fresh.id
             _messages.value = emptyList()
+            recomputeEstimatedContextWindow(emptyList())
             persistSessionsAsync()
             if (_connected.value) {
                 sendWsJson(buildJsonObject { put("type", JsonPrimitive("chat.new_session")) })

@@ -17,13 +17,38 @@ data class UsageLine(
 )
 
 @Serializable
+data class UsageLimitItem(
+    val label: String = "",
+    val remainingPercent: Float? = null,
+    val resetText: String = ""
+)
+
+@Serializable
+data class UsageGroup(
+    val name: String = "",
+    val limits: List<UsageLimitItem> = emptyList()
+)
+
+@Serializable
 data class UsageResponse(
     val ok: Boolean = false,
     val raw: String = "",
     val lines: List<UsageLine> = emptyList(),
+    val groups: List<UsageGroup> = emptyList(),
     val error: String? = null,
     val fetchedAtMs: Long = 0L
 )
+
+data class ContextWindowStats(
+    val instructionsTokens: Int = 0,
+    val conversationTokens: Int = 0,
+    val totalLimit: Int = 512_000,
+    val isEstimated: Boolean = true
+) {
+    val usedTokens: Int get() = (instructionsTokens + conversationTokens).coerceAtMost(totalLimit)
+    val freeTokens: Int get() = (totalLimit - usedTokens).coerceAtLeast(0)
+    val usedPercent: Int get() = if (totalLimit > 0) ((usedTokens.toFloat() / totalLimit) * 100f).toInt().coerceIn(0, 100) else 0
+}
 
 @Serializable
 data class WorkspaceRoot(

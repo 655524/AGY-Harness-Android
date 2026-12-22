@@ -18,9 +18,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gmh.app.core.proxy.ProxyConfigResolver
@@ -45,6 +42,7 @@ import com.gmh.app.core.runtime.RuntimeState
 import com.gmh.app.core.security.SecureApiKeyStore
 import com.gmh.app.core.security.WorkspacePolicyStore
 import com.gmh.app.data.remote.BridgeClient
+import com.gmh.app.ui.components.UsageQuotaPanel
 import com.gmh.app.ui.theme.ThemeMode
 import com.sakana.liquidglass.controls.LiquidGlassSegmentedControl
 import com.sakana.liquidglass.primitives.AppleGlassRow
@@ -56,9 +54,6 @@ import com.sakana.liquidglass.primitives.AppleSwitchRow
 import com.sakana.liquidglass.theme.LiquidGlassTheme
 import com.sakana.liquidglass.theme.LocalStableStatusBarTop
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -79,9 +74,9 @@ fun SettingsScreen(
     val isConnected by BridgeClient.connected.collectAsState()
     val usageState by BridgeClient.usageState.collectAsState()
     val isLoadingUsage by BridgeClient.isLoadingUsage.collectAsState()
+    val contextWindow by BridgeClient.contextWindow.collectAsState()
     val apiKeyStore = remember { SecureApiKeyStore(context.applicationContext) }
     val proxyResolver = remember { ProxyConfigResolver(context) }
-    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     var apiKeyInput by remember { mutableStateOf(apiKeyStore.getApiKey()) }
     var manualCallbackInput by remember { mutableStateOf("") }
@@ -244,88 +239,25 @@ fun SettingsScreen(
             }
         }
 
-        // 2.5 Remaining Quota / Usage Card (agy usage)
+        // 2.5 Context Window & Remaining Quota (Antigravity Style)
         AppleSectionCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "模型剩余额度（agy usage）",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.labelPrimary
-                    )
-                    AppleSecondaryButton(
-                        text = if (isLoadingUsage) "查询中..." else "刷新额度",
-                        icon = Icons.Rounded.Refresh,
-                        verticalPadding = 7.dp,
-                        onClick = {
-                            if (isConnected && !isLoadingUsage) {
-                                scope.launch {
-                                    BridgeClient.fetchUsage()
-                                        .onSuccess {
-                                            if (it.ok) onShowToast("额度已更新")
-                                            else onShowToast(it.error ?: "查询失败")
-                                        }
-                                        .onFailure { onShowToast("查询失败：${it.message}") }
-                                }
+            UsageQuotaPanel(
+                contextWindow = contextWindow,
+                usageState = usageState,
+                isConnected = isConnected,
+                isLoadingUsage = isLoadingUsage,
+                onRefreshUsage = {
+                    scope.launch {
+                        BridgeClient.fetchUsage()
+                            .onSuccess {
+                                if (it.ok) onShowToast("额度已更新")
+                                else onShowToast(it.error ?: "查询失败")
                             }
-                        }
-                    )
-                }
-
-                val u = usageState
-                if (u == null) {
-                    Text(
-                        text = if (isConnected) "点击右上角「刷新额度」查询当前账号的 5 小时 / 周配额与重置时间。" else "本地 Bridge 未连接，启动服务后可查询。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.labelSecondary
-                    )
-                } else if (!u.ok) {
-                    Text(
-                        text = u.error ?: u.raw.ifBlank { "无法获取额度（若使用 API Key 请前往 Google AI Studio 查看）" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.destructive
-                    )
-                } else {
-                    if (u.lines.isNotEmpty()) {
-                        u.lines.forEach { line ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = line.raw,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.labelPrimary
-                                )
-                                line.remainingPercent?.let { pct ->
-                                    LinearProgressIndicator(
-                                        progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                        color = if (pct < 20f) colors.destructive else colors.accent,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = u.raw.ifBlank { "未返回额度详情" },
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.labelSecondary
-                        )
+                            .onFailure { onShowToast("查询失败：${it.message}") }
                     }
-                    if (u.fetchedAtMs > 0L) {
-                        Text(
-                            text = "上次刷新：${timeFormatter.format(Date(u.fetchedAtMs))}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.labelTertiary
-                        )
-                    }
-                }
-            }
+                },
+                modifier = Modifier.padding(16.dp)
+            )
         }
 
         // 3. Gemini 4 Model Selection (Presets + Custom Model ID)

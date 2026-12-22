@@ -165,6 +165,7 @@ private fun GmhLiquidGlassRoot(
             when (selectedTab) {
                 0 -> ChatScreen(
                     runtimeState = runtimeState,
+                    policyStore = policyStore,
                     onShowToast = { toastMessage = it }
                 )
                 1 -> WorkspaceScreen(

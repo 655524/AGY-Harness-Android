@@ -75,7 +75,7 @@ export class AcpClient {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false }
       },
-      clientInfo: { name: 'GeminiHarness', version: '1.3.0' }
+      clientInfo: { name: 'GeminiHarness', version: '1.3.1' }
     });
   }
 
@@ -132,7 +132,6 @@ export class AcpClient {
       this.broadcast({ type: 'chat.session_active', sessionId: this.sessionId, resumed: true });
       return { sessionId: this.sessionId, resumed: true };
     } catch {
-      // Fall back cleanly to a fresh ACP session if the previous session expired or wasn't stored
       this.sessionId = null;
       const sid = await this.ensureSession();
       return { sessionId: sid, resumed: false };
@@ -159,12 +158,34 @@ export class AcpClient {
     return status;
   }
 
+  _emitUsageIfPresent(usageObj) {
+    if (!usageObj || typeof usageObj !== 'object') return;
+    const inputTokens = Number(usageObj.inputTokens ?? usageObj.input_tokens ?? usageObj.promptTokens ?? 0);
+    const outputTokens = Number(usageObj.outputTokens ?? usageObj.output_tokens ?? usageObj.completionTokens ?? 0);
+    const totalTokens = Number(usageObj.totalTokens ?? usageObj.total_tokens ?? (inputTokens + outputTokens));
+    const contextLimit = Number(usageObj.contextWindow ?? usageObj.context_window ?? usageObj.maxTokens ?? 512000);
+    const instructionsTokens = Number(usageObj.instructionsTokens ?? usageObj.systemTokens ?? 0);
+    if (totalTokens > 0 || inputTokens > 0) {
+      this.broadcast({
+        type: 'chat.usage',
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        instructionsTokens,
+        contextLimit: contextLimit > 0 ? contextLimit : 512000
+      });
+    }
+  }
+
   async sendPrompt(text) {
     const sid = await this.ensureSession();
     const res = await this.sendRequest('session/prompt', {
       sessionId: sid,
       prompt: [{ type: 'text', text }]
     });
+    if (res?.usage) {
+      this._emitUsageIfPresent(res.usage);
+    }
     const status = this.oauthBridge.getAuthStatus();
     this.broadcast({
       type: 'oauth.status',
@@ -243,7 +264,6 @@ export class AcpClient {
       return;
     }
 
-    // Response to our request
     if (msg.id !== undefined && !msg.method) {
       const pending = this.pendingRpc.get(msg.id);
       if (pending) {
@@ -254,13 +274,11 @@ export class AcpClient {
       return;
     }
 
-    // Server-to-client request: Permission Gate
     if (msg.method === 'session/request_permission' && msg.id !== undefined) {
       this._handlePermissionRequest(msg.id, msg.params || {});
       return;
     }
 
-    // Streaming updates (skip replayed history chunks during session/load since Android holds local history)
     if (msg.method === 'session/update' && !this.isLoadingSession) {
       this._handleSessionUpdate(msg.params || {});
     }
@@ -269,6 +287,10 @@ export class AcpClient {
   _handleSessionUpdate(params) {
     const update = params.update || params;
     const kind = update.sessionUpdate || update.type || '';
+
+    if (update.usage) {
+      this._emitUsageIfPresent(update.usage);
+    }
 
     if (kind === 'agent_message_chunk') {
       const text = update.content?.text || '';
