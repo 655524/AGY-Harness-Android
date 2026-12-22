@@ -79,7 +79,7 @@ export class AcpClient {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false }
       },
-      clientInfo: { name: 'GeminiHarness', version: '1.3.5' }
+      clientInfo: { name: 'GeminiHarness', version: '1.3.6' }
     });
   }
 
@@ -216,11 +216,11 @@ export class AcpClient {
     }
   }
 
-  resolvePermission(requestId, approved) {
+  resolvePermission(requestId, decision) {
     const entry = this.pendingPermissions.get(requestId);
     if (!entry) return false;
     this.pendingPermissions.delete(requestId);
-    entry.resolve(approved);
+    entry.resolve(decision);
     return true;
   }
 
@@ -342,6 +342,7 @@ export class AcpClient {
   async _handlePermissionRequest(rpcId, params) {
     const tc = params.toolCall || {};
     const options = params.options || [];
+    const allowAlwaysOpt = options.find((o) => o.kind === 'allow_always' || o.optionId?.includes('always'));
     const allowOpt = options.find((o) => o.kind === 'allow_once' || o.optionId?.includes('allow')) || options[0];
     const denyOpt = options.find((o) => o.kind === 'reject_once' || o.optionId?.includes('reject')) || options[options.length - 1];
 
@@ -376,20 +377,27 @@ export class AcpClient {
       diff: diffPreview
     });
 
-    const approved = await new Promise((resolve) => {
+    const decision = await new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingPermissions.delete(requestId);
-        resolve(false);
+        resolve('reject_once');
       }, 120_000);
       this.pendingPermissions.set(requestId, {
         resolve: (val) => {
           clearTimeout(timer);
-          resolve(Boolean(val));
+          resolve(typeof val === 'string' ? val : (val ? 'allow_once' : 'reject_once'));
         }
       });
     });
 
-    const chosen = approved ? (allowOpt?.optionId || 'allow_once') : (denyOpt?.optionId || 'reject_once');
+    if (decision === 'allow_always') {
+      this.setSafetyConfirm(false);
+    }
+    const chosen = decision === 'allow_always'
+      ? (allowAlwaysOpt?.optionId || allowOpt?.optionId || 'allow_always')
+      : (decision === 'allow_once'
+        ? (allowOpt?.optionId || 'allow_once')
+        : (denyOpt?.optionId || 'reject_once'));
     this.sendResponse(rpcId, {
       outcome: { outcome: 'selected', optionId: chosen }
     });

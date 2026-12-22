@@ -467,12 +467,17 @@ object BridgeClient {
 
     fun resetSession() = createNewSession()
 
-    fun respondPermission(requestId: String, allow: Boolean) {
+    fun respondPermission(requestId: String, allow: Boolean, always: Boolean = false) {
         _pendingPermission.value = null
+        val decision = when {
+            allow && always -> "allow_always"
+            allow -> "allow_once"
+            else -> "reject_once"
+        }
         sendWsJson(buildJsonObject {
             put("type", JsonPrimitive("permission.decision"))
             put("requestId", JsonPrimitive(requestId))
-            put("decision", JsonPrimitive(if (allow) "allow_once" else "deny"))
+            put("decision", JsonPrimitive(decision))
         })
     }
 

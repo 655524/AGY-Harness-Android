@@ -109,15 +109,14 @@ fun WorkspaceScreen(
     var previewFile by remember { mutableStateOf<WorkspaceReadResponse?>(null) }
     var diffText by remember { mutableStateOf<String?>(null) }
 
-    fun readLocalDirectory(targetDir: File): List<WorkspaceEntry> {
-        policyStore.ensureDefaultWorkspaceExists()
-        return targetDir.listFiles()
+    fun readLocalDirectory(targetDir: File): List<WorkspaceEntry> = runCatching {
+        targetDir.listFiles()
             ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
             ?.map {
                 WorkspaceEntry(it.name, it.absolutePath, it.isDirectory, it.length(), it.lastModified())
             }
             .orEmpty()
-    }
+    }.getOrDefault(emptyList())
 
     fun loadDirectory(target: String, showFeedback: Boolean = false) {
         scope.launch {
@@ -141,21 +140,16 @@ fun WorkspaceScreen(
                             var resolvedEntries = resp.entries
                             currentPath = resp.path
 
-                            // Detect stale proot bind-mount (e.g., permission granted after container started)
+                            // Fallback to local host listing if container /workspace is empty (no auto-restart crash risk)
                             if (grantedNow && resp.path == "/workspace" && resolvedEntries.isEmpty()) {
                                 val hostEntries = withContext(Dispatchers.IO) {
-                                    readLocalDirectory(policyStore.defaultWorkspaceDir)
+                                    runCatching { readLocalDirectory(policyStore.defaultWorkspaceDir) }.getOrDefault(emptyList())
                                 }
                                 if (hostEntries.isNotEmpty()) {
-                                    resolvedEntries = hostEntries
-                                    if (!autoRemountTriggered) {
-                                        autoRemountTriggered = true
-                                        AgentRuntimeService.restart(context)
-                                        onShowToast("检测到新文件权限尚未挂载到容器，已自动重启服务重新挂载")
-                                    } else if (showFeedback) {
-                                        onShowToast("已读取本地目录（共 ${hostEntries.size} 项），等待容器重挂载完成")
+                                    entries = hostEntries
+                                    if (showFeedback) {
+                                        onShowToast("已读取手机目录（共 ${hostEntries.size} 项），如需同步容器可点「重新挂载」")
                                     }
-                                    entries = resolvedEntries
                                     return@onSuccess
                                 }
                             }
@@ -215,16 +209,7 @@ fun WorkspaceScreen(
                 val now = checkAllFilesAccess()
                 hasAllFilesAccess = now
                 if (!prev && now) {
-                    policyStore.ensureDefaultWorkspaceExists()
-                    autoRemountTriggered = true
-                    if (runtimeState.isRunning || isConnected) {
-                        AgentRuntimeService.restart(context)
-                        onShowToast("已获取文件权限，正在重启容器重新挂载工作区...")
-                    } else {
-                        loadDirectory(policyStore.defaultWorkspaceDir.absolutePath, showFeedback = true)
-                    }
-                } else if (now) {
-                    loadDirectory(currentPath, showFeedback = false)
+                    loadDirectory(currentPath, showFeedback = true)
                 }
             }
         }

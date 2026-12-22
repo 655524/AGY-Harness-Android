@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ import com.sakana.liquidglass.surface.LiquidGlassToastHost
 import com.sakana.liquidglass.theme.LiquidGlassTheme
 import com.sakana.liquidglass.theme.rememberLiquidGlassBackdrop
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -119,6 +121,7 @@ private fun GmhLiquidGlassRoot(
     val runtimeState by AgentRuntimeService.state.collectAsState()
     val pendingPermission by BridgeClient.pendingPermission.collectAsState()
     val policyStore = remember { WorkspacePolicyStore(context.applicationContext) }
+    val rootScope = rememberCoroutineScope()
 
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
 
@@ -216,6 +219,13 @@ private fun GmhLiquidGlassRoot(
                 backdrop = shellBackdrop,
                 event = req,
                 onAllow = { BridgeClient.respondPermission(req.requestId, allow = true) },
+                onAllowAlways = {
+                    BridgeClient.respondPermission(req.requestId, allow = true, always = true)
+                    rootScope.launch {
+                        policyStore.setRequireSafetyConfirmation(false)
+                    }
+                    toastMessage = "已设为总是允许（可在设置中重新开启）"
+                },
                 onDeny = { BridgeClient.respondPermission(req.requestId, allow = false) }
             )
         }

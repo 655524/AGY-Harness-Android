@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gmh.app.data.remote.PermissionRequestEvent
 import com.kyant.backdrop.Backdrop
@@ -41,9 +43,20 @@ fun SafetyConfirmationDialog(
     backdrop: Backdrop,
     event: PermissionRequestEvent,
     onAllow: () -> Unit,
+    onAllowAlways: () -> Unit,
     onDeny: () -> Unit
 ) {
     val colors = LiquidGlassTheme.colors
+    val shortTitle = remember(event.title) {
+        val firstLine = event.title.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        if (firstLine.isBlank()) "高危操作确认" else firstLine
+    }
+    val hasLongTitle = event.title.contains('\n') || event.title.length > 56
+    val displayCommand = when {
+        event.command.isNotBlank() -> event.command
+        hasLongTitle -> event.title
+        else -> ""
+    }
 
     Box(
         modifier = Modifier
@@ -54,7 +67,7 @@ fun SafetyConfirmationDialog(
                 indication = null,
                 onClick = onDeny
             )
-            .padding(20.dp),
+            .padding(horizontal = 18.dp, vertical = 32.dp),
         contentAlignment = Alignment.Center
     ) {
         LiquidGlassSurface(
@@ -63,6 +76,7 @@ fun SafetyConfirmationDialog(
             strongTint = true,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 560.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -72,7 +86,7 @@ fun SafetyConfirmationDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -85,16 +99,20 @@ fun SafetyConfirmationDialog(
                         tint = colors.destructive
                     )
                     Text(
-                        text = "安全确认：${event.title}",
+                        text = "安全确认：$shortTitle",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.labelPrimary
+                        color = colors.labelPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -106,14 +124,14 @@ fun SafetyConfirmationDialog(
                             color = colors.accent
                         )
                     }
-                    if (event.command.isNotBlank()) {
+                    if (displayCommand.isNotBlank()) {
                         Text(
-                            text = "待执行命令",
+                            text = "待执行内容",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.labelSecondary
                         )
                         Text(
-                            text = event.command,
+                            text = displayCommand,
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFFFD580),
@@ -170,6 +188,15 @@ fun SafetyConfirmationDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
+
+                AppleSecondaryButton(
+                    text = "总是允许（可在设置中重新开启）",
+                    icon = Icons.Rounded.DoneAll,
+                    textColor = colors.accent,
+                    verticalPadding = 10.dp,
+                    onClick = onAllowAlways,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

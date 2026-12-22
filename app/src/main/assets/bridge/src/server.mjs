@@ -403,7 +403,7 @@ async function main() {
           } else if (msg.type === 'chat.load_session') {
             await acpClient.loadChatSession(String(msg.sessionId || ''));
           } else if (msg.type === 'permission.decision') {
-            acpClient.resolvePermission(msg.requestId, msg.decision === 'allow_once');
+            acpClient.resolvePermission(msg.requestId, msg.decision || 'reject_once');
           } else if (msg.type === 'terminal.input') {
             terminalShell.write(String(msg.data || ''));
           } else if (msg.type === 'terminal.interrupt') {
