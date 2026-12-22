@@ -63,6 +63,32 @@ jobs:
         run: |
           echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.keystore"
 
+      - name: Re-sign Debug APK with fixed keystore
+        if: steps.check_keystore.outputs.enabled == 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          DEBUG_APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "${DEBUG_APK}" ]; then
+            echo "Debug APK not found."
+            exit 1
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found in ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          "${APKSIGNER}" sign \
+            --ks "${KEYSTORE_PATH}" \
+            --ks-key-alias "${KEY_ALIAS}" \
+            --ks-pass "env:KEYSTORE_PASSWORD" \
+            --key-pass "env:KEY_PASSWORD" \
+            "${DEBUG_APK}"
+          "${APKSIGNER}" verify --print-certs "${DEBUG_APK}" | head -n 5
+
       - name: Build Release APK (when keystore secret is configured)
         if: steps.check_keystore.outputs.enabled == 'true'
         env:
