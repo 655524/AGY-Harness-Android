@@ -1,0 +1,17 @@
+#!/opt/node/bin/node
+import net from 'node:net';
+
+const targetUrl = process.argv[2] || '';
+if (!targetUrl.startsWith('https://') && !targetUrl.startsWith('http://')) {
+  process.exit(0);
+}
+
+const sockPath = '/run/gmh-open-url.sock';
+const client = net.createConnection({ path: sockPath }, () => {
+  client.end(JSON.stringify({ url: targetUrl }) + '\n');
+});
+client.on('error', () => {
+  // Fallback: print to stderr so AcpClient regex fallback can still catch it
+  process.stderr.write(`[GMH_OPEN_URL] ${targetUrl}\n`);
+  process.exit(0);
+});

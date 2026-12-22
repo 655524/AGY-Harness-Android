@@ -1,0 +1,16 @@
+# Gradle & IDE
+.gradle/
+build/
+**/build/
+.idea/
+*.iml
+local.properties
+*.jks
+*.keystore
+
+# Prebuilt native binaries fetched by CI / scripts/fetch-proot-arm64.sh
+app/src/main/jniLibs/arm64-v8a/*.so
+
+# OS
+.DS_Store
+Thumbs.db

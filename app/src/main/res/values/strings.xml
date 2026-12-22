@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Gemini Harness</string>
+    <string name="fgs_channel_name">GMH 本地运行环境</string>
+    <string name="fgs_channel_desc">保持 proot 容器与本地 Agent 桥接服务在后台稳定运行</string>
+</resources>
