@@ -67,6 +67,7 @@ import com.gmh.app.core.runtime.RuntimeState
 import com.gmh.app.core.security.WorkspacePolicyStore
 import com.gmh.app.data.remote.BridgeClient
 import com.gmh.app.data.remote.ChatMessage
+import com.gmh.app.data.remote.ModelCatalog
 import com.gmh.app.ui.components.UsageQuotaPanel
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.sakana.liquidglass.morph.LiquidGlassAnchoredMorphPopover
@@ -89,27 +90,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private data class ModelPresetOption(
-    val id: String,
-    val shortLabel: String,
-    val title: String,
-    val subtitle: String
-)
-
-private val GEMINI_4_MODELS = listOf(
-    ModelPresetOption("auto", "Auto", "Auto", "由 Antigravity 自动选择最佳模型"),
-    ModelPresetOption("gemini-4-neon", "4 Neon", "Gemini 4 Neon", "Google AI Pro 默认主力模型"),
-    ModelPresetOption("gemini-4-neon-xhigh", "4 Neon XHigh", "Gemini 4 Neon · XHigh", "超高深度思考档位"),
-    ModelPresetOption("gemini-4-carbon", "4 Carbon", "Gemini 4 Carbon", "复杂推理与工程任务"),
-    ModelPresetOption("gemini-helium", "Helium", "Gemini Helium", "超快响应轻量模型"),
-    ModelPresetOption("gemini-4-hydrogen", "4 Hydrogen", "Gemini 4 Hydrogen", "均衡通用模型")
-)
-
-private fun shortModelLabel(modelId: String): String {
-    return GEMINI_4_MODELS.firstOrNull { it.id == modelId }?.shortLabel
-        ?: modelId.removePrefix("gemini-").ifBlank { "Auto" }
-}
 
 @Composable
 fun ChatScreen(
@@ -142,6 +122,9 @@ fun ChatScreen(
     val contextWindow by BridgeClient.contextWindow.collectAsState()
     val policySettings by policyStore.settingsFlow.collectAsState(initial = null)
     val selectedModel = policySettings?.selectedModel ?: "auto"
+    val (selectedBaseModel, selectedTier) = remember(selectedModel) {
+        ModelCatalog.parseSlug(selectedModel)
+    }
 
     val activeSession = remember(sessions, activeSessionId) {
         sessions.firstOrNull { it.id == activeSessionId }
@@ -159,12 +142,6 @@ fun ChatScreen(
     var historyAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
     var usageAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
     var modelAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
-
-    LaunchedEffect(showUsagePopover, isConnected) {
-        if (showUsagePopover && isConnected && !isLoadingUsage) {
-            BridgeClient.fetchUsage()
-        }
-    }
 
     Box(modifier = modifier.fillMaxSize()) {
         // Scrollable chat content recorded into chatBackdrop for the sibling floating composer & morph popovers
@@ -354,7 +331,7 @@ fun ChatScreen(
                                 onClick = {
                                     scope.launch {
                                         BridgeClient.triggerOAuthLogin()
-                                            .onSuccess { onShowToast("授权完成后请复制页面代码粘贴到下方") }
+                                            .onSuccess { onShowToast("授权完成后请直接粘贴授权码提交，切勿再点登录（误点请重启服务）") }
                                             .onFailure { onShowToast("启动失败：${it.message}") }
                                     }
                                 }
@@ -383,12 +360,17 @@ fun ChatScreen(
                                                     authCodeInput = ""
                                                     onShowToast("Google 登录成功！")
                                                 }
-                                                .onFailure { onShowToast("提交失败：${it.message}") }
+                                                .onFailure { onShowToast("提交失败（若误点了登录，请先去设置重启服务）：${it.message}") }
                                         }
                                     }
                                 }
                             )
                         }
+                        Text(
+                            text = "提示：复制授权码后请直接点「提交」，不要再点「登录 Google」；如果误点了，请前往「设置 → 重启服务」后再重新登录。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.secondaryAccent
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -407,7 +389,7 @@ fun ChatScreen(
             }
         }
 
-        // Sibling Floating Liquid Glass Composer with Inline Model Switcher Pill
+        // Sibling Floating Liquid Glass Composer with Inline Model + Tier Switcher Pill
         LiquidGlassSurface(
             backdrop = chatBackdrop,
             shape = RoundedCornerShape(26.dp),
@@ -423,7 +405,7 @@ fun ChatScreen(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Compact Model Switcher Bar inside the composer
+                // Compact Model + Effort Tier Switcher Bar inside the composer
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -462,7 +444,7 @@ fun ChatScreen(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = shortModelLabel(selectedModel),
+                            text = ModelCatalog.formatCompactBadge(selectedModel),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.labelPrimary,
@@ -470,7 +452,7 @@ fun ChatScreen(
                         )
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "切换模型",
+                            contentDescription = "切换模型与思考档位",
                             tint = colors.labelSecondary,
                             modifier = Modifier.size(15.dp)
                         )
@@ -671,13 +653,13 @@ fun ChatScreen(
             }
         }
 
-        // 3) Anchored Liquid Glass Morph Popover: Composer Model Switcher
+        // 3) Anchored Liquid Glass Morph Popover: Composer Model + Effort Tier Switcher
         LiquidGlassAnchoredMorphPopover(
             visible = showModelPicker,
             anchorBounds = modelAnchor,
             backdrop = chatBackdrop,
-            expandedWidth = 286.dp,
-            expandedHeight = 352.dp,
+            expandedWidth = 318.dp,
+            expandedHeight = 456.dp,
             expandedCornerRadius = 24.dp,
             scrimAlphaBoost = true,
             triggerStyle = MorphTriggerStyle.PillCapsule,
@@ -691,53 +673,99 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "切换模型（Gemini 4）",
+                    text = "模型与思考档位",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = colors.labelPrimary,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                 )
-                GEMINI_4_MODELS.forEach { option ->
-                    val isSelected = selectedModel == option.id
+                ModelCatalog.families.forEach { family ->
+                    val isFamilySelected = selectedBaseModel == family.baseId
                     AppleGlassRow(
                         onClick = {
+                            val nextSlug = ModelCatalog.buildSlug(family.baseId, family.defaultTier)
                             showModelPicker = false
                             scope.launch {
-                                policyStore.setSelectedModel(option.id)
-                                if (isConnected) BridgeClient.updateModel(option.id)
-                                onShowToast("已切换模型：${option.title}")
+                                policyStore.setSelectedModel(nextSlug)
+                                if (isConnected) BridgeClient.updateModel(nextSlug)
+                                onShowToast("已切换：${ModelCatalog.formatCompactBadge(nextSlug)}")
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isSelected) colors.accentSoftBg.copy(alpha = 0.55f) else Color.Transparent)
+                                .background(if (isFamilySelected) colors.accentSoftBg.copy(alpha = 0.45f) else Color.Transparent)
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = option.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) colors.accent else colors.labelPrimary
-                                )
-                                Text(
-                                    text = option.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.labelSecondary
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = family.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isFamilySelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isFamilySelected) colors.accent else colors.labelPrimary
+                                    )
+                                    Text(
+                                        text = family.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.labelSecondary
+                                    )
+                                }
+                                if (isFamilySelected && family.tiers.isEmpty()) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "已选中",
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "已选中",
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
+
+                            if (family.tiers.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    family.tiers.forEach { tier ->
+                                        val isTierSelected = isFamilySelected &&
+                                            (selectedTier == tier.suffix || (selectedTier == null && family.defaultTier == tier.suffix))
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (isTierSelected) colors.accent
+                                                    else if (colors.isDark) Color.White.copy(alpha = 0.08f)
+                                                    else Color.Black.copy(alpha = 0.06f)
+                                                )
+                                                .clickable {
+                                                    val nextSlug = ModelCatalog.buildSlug(family.baseId, tier.suffix)
+                                                    showModelPicker = false
+                                                    scope.launch {
+                                                        policyStore.setSelectedModel(nextSlug)
+                                                        if (isConnected) BridgeClient.updateModel(nextSlug)
+                                                        onShowToast("已切换：${ModelCatalog.formatCompactBadge(nextSlug)}")
+                                                    }
+                                                }
+                                                .padding(vertical = 5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = tier.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (isTierSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isTierSelected) Color.White else colors.labelPrimary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -13,8 +13,8 @@ android {
         applicationId = "com.gmh.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.3.1-liquid-morph-usage"
+        versionCode = 10
+        versionName = "1.3.2-model-tiers"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

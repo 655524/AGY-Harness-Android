@@ -218,7 +218,11 @@ fun UsageQuotaPanel(
             when {
                 usageState == null -> {
                     Text(
-                        text = if (isConnected) "正在读取账号额度，或点击右上角刷新按钮查询..." else "请先启动本地 Bridge 服务。",
+                        text = when {
+                            isLoadingUsage -> "正在查询账号额度..."
+                            isConnected -> "点击右侧刷新按钮查询剩余额度"
+                            else -> "请先启动本地 Bridge 服务。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.labelSecondary
                     )

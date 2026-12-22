@@ -42,6 +42,7 @@ import com.gmh.app.core.runtime.RuntimeState
 import com.gmh.app.core.security.SecureApiKeyStore
 import com.gmh.app.core.security.WorkspacePolicyStore
 import com.gmh.app.data.remote.BridgeClient
+import com.gmh.app.data.remote.ModelCatalog
 import com.gmh.app.ui.components.UsageQuotaPanel
 import com.gmh.app.ui.theme.ThemeMode
 import com.sakana.liquidglass.controls.LiquidGlassSegmentedControl
@@ -93,12 +94,6 @@ fun SettingsScreen(
 
     val powerManager = context.getSystemService(PowerManager::class.java)
     val isIgnoringBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
-
-    LaunchedEffect(isConnected, authStatus.authenticated) {
-        if (isConnected && authStatus.authenticated && usageState == null && !isLoadingUsage) {
-            BridgeClient.fetchUsage()
-        }
-    }
 
     Column(
         modifier = modifier
@@ -160,7 +155,7 @@ fun SettingsScreen(
                         onClick = {
                             scope.launch {
                                 BridgeClient.triggerOAuthLogin()
-                                    .onSuccess { onShowToast("正在拉起 Chrome Custom Tabs...") }
+                                    .onSuccess { onShowToast("授权完成后请直接粘贴授权码提交，切勿再点登录（误点请重启服务）") }
                                     .onFailure { onShowToast("登录失败：${it.message}") }
                             }
                         },
@@ -202,11 +197,16 @@ fun SettingsScreen(
                                         manualCallbackInput = ""
                                         onShowToast("登录认证成功！")
                                     }
-                                    .onFailure { onShowToast("回调失败：${it.message}") }
+                                    .onFailure { onShowToast("回调失败（若误点了登录，请先点下方重启服务）：${it.message}") }
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "提示：复制授权码后请直接提交，不要再点「Google 登录」；如果误点了，请先点页面底部的「重启服务」再重新登录。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.secondaryAccent
                 )
 
                 AppleSwitchRow(
@@ -260,38 +260,71 @@ fun SettingsScreen(
             )
         }
 
-        // 3. Gemini 4 Model Selection (Presets + Custom Model ID)
+        // 3. Model & Effort Tier Selection (Gemini 4 + Claude 5.5)
         AppleSectionCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("模型切换（Gemini 4）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.labelPrimary)
+                Text("模型与思考档位", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.labelPrimary)
                 val currentModel = settings?.selectedModel ?: "auto"
+                val (curBase, curTier) = remember(currentModel) { ModelCatalog.parseSlug(currentModel) }
                 Text(
-                    text = "当前生效：$currentModel",
+                    text = "当前生效：$currentModel（${ModelCatalog.formatCompactBadge(currentModel)}）",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.accent
                 )
-                val presetModels = listOf("auto", "gemini-4-neon", "gemini-4-carbon", "gemini-helium")
-                val selectedIdx = presetModels.indexOf(currentModel).coerceAtLeast(0)
+                val quickFamilies = remember {
+                    ModelCatalog.families.take(4) // Auto, 4 Neon, 4 Carbon, Helium
+                }
+                val selectedFamilyIdx = quickFamilies.indexOfFirst { it.baseId == curBase }.coerceAtLeast(0)
                 LiquidGlassSegmentedControl(
-                    items = listOf("Auto", "4 Neon", "4 Carbon", "Helium"),
-                    selectedIndex = selectedIdx,
+                    items = quickFamilies.map { it.shortName },
+                    selectedIndex = selectedFamilyIdx,
                     onSelect = { idx ->
-                        val chosen = presetModels[idx]
+                        val fam = quickFamilies[idx]
+                        val chosen = ModelCatalog.buildSlug(fam.baseId, fam.defaultTier)
                         customModelInput = chosen
                         scope.launch {
                             policyStore.setSelectedModel(chosen)
                             if (isConnected) BridgeClient.updateModel(chosen)
-                            onShowToast("已切换模型：$chosen")
+                            onShowToast("已切换：${ModelCatalog.formatCompactBadge(chosen)}")
                         }
                     },
                     accentPill = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                val activeFamily = ModelCatalog.families.firstOrNull { it.baseId == curBase }
+                if (activeFamily != null && activeFamily.tiers.isNotEmpty()) {
+                    val activeTierIdx = activeFamily.tiers.indexOfFirst {
+                        it.suffix == (curTier ?: activeFamily.defaultTier)
+                    }.coerceAtLeast(0)
+                    Text(
+                        text = "${activeFamily.displayName} 思考档位",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.labelSecondary
+                    )
+                    LiquidGlassSegmentedControl(
+                        items = activeFamily.tiers.map { it.label },
+                        selectedIndex = activeTierIdx,
+                        onSelect = { idx ->
+                            val tier = activeFamily.tiers[idx]
+                            val chosen = ModelCatalog.buildSlug(activeFamily.baseId, tier.suffix)
+                            customModelInput = chosen
+                            scope.launch {
+                                policyStore.setSelectedModel(chosen)
+                                if (isConnected) BridgeClient.updateModel(chosen)
+                                onShowToast("已切换：${ModelCatalog.formatCompactBadge(chosen)}")
+                            }
+                        },
+                        accentPill = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 AppleGlassTextField(
                     value = customModelInput,
                     onValueChange = { customModelInput = it },
-                    label = "自定义模型 ID（支持思考档位，如 gemini-4-neon-xhigh）",
-                    placeholder = "gemini-4-neon / gemini-4-hydrogen / gemini-helium-xhigh",
+                    label = "自定义模型 ID（支持 -low / -medium / -high / -xhigh）",
+                    placeholder = "gemini-4-neon-xhigh / claude-opus-5-5-max",
                     modifier = Modifier.fillMaxWidth()
                 )
                 AppleSecondaryButton(

@@ -13,6 +13,7 @@ import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,10 +34,12 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,10 +55,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import com.gmh.app.core.runtime.AgentRuntimeService
 import com.gmh.app.core.security.WorkspacePolicyStore
 import com.gmh.app.data.remote.BridgeClient
 import com.gmh.app.data.remote.WorkspaceEntry
 import com.gmh.app.data.remote.WorkspaceReadResponse
+import com.gmh.app.data.remote.WorkspaceRoot
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.sakana.liquidglass.primitives.AppleGlassRow
@@ -66,8 +74,15 @@ import com.sakana.liquidglass.surface.LiquidGlassSurface
 import com.sakana.liquidglass.theme.LiquidGlassTheme
 import com.sakana.liquidglass.theme.LocalStableStatusBarTop
 import com.sakana.liquidglass.theme.rememberLiquidGlassBackdrop
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+
+private fun checkAllFilesAccess(): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else true
 
 @Composable
 fun WorkspaceScreen(
@@ -76,44 +91,160 @@ fun WorkspaceScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = context as? LifecycleOwner
     val scope = rememberCoroutineScope()
     val colors = LiquidGlassTheme.colors
     val statusBarTop = LocalStableStatusBarTop.current
     val workspaceBackdrop = rememberLiquidGlassBackdrop()
 
     val isConnected by BridgeClient.connected.collectAsState()
-    val hasAllFilesAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-    } else true
+    val runtimeState by AgentRuntimeService.state.collectAsState()
+    var hasAllFilesAccess by remember { mutableStateOf(checkAllFilesAccess()) }
 
+    var roots by remember { mutableStateOf<List<WorkspaceRoot>>(emptyList()) }
     var currentPath by remember { mutableStateOf("/workspace") }
     var entries by remember { mutableStateOf<List<WorkspaceEntry>>(emptyList()) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var autoRemountTriggered by remember { mutableStateOf(false) }
     var previewFile by remember { mutableStateOf<WorkspaceReadResponse?>(null) }
     var diffText by remember { mutableStateOf<String?>(null) }
 
-    fun loadDirectory(target: String) {
+    fun readLocalDirectory(targetDir: File): List<WorkspaceEntry> {
+        policyStore.ensureDefaultWorkspaceExists()
+        return targetDir.listFiles()
+            ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+            ?.map {
+                WorkspaceEntry(it.name, it.absolutePath, it.isDirectory, it.length(), it.lastModified())
+            }
+            .orEmpty()
+    }
+
+    fun loadDirectory(target: String, showFeedback: Boolean = false) {
         scope.launch {
-            if (isConnected) {
-                BridgeClient.listWorkspace(target)
-                    .onSuccess {
-                        currentPath = it.path
-                        entries = it.entries
+            isRefreshing = true
+            try {
+                val grantedNow = checkAllFilesAccess()
+                hasAllFilesAccess = grantedNow
+                if (grantedNow) {
+                    withContext(Dispatchers.IO) { policyStore.ensureDefaultWorkspaceExists() }
+                }
+
+                if (isConnected) {
+                    BridgeClient.fetchWorkspaceRoots().onSuccess { roots = it.roots }
+                    val effectiveTarget = if (target.startsWith("/storage/") || target.startsWith("/sdcard/")) {
+                        "/workspace"
+                    } else {
+                        target
                     }
-                    .onFailure { onShowToast(it.message ?: "读取目录失败") }
-            } else if (hasAllFilesAccess) {
-                policyStore.ensureDefaultWorkspaceExists()
-                val dir = policyStore.defaultWorkspaceDir
-                currentPath = dir.absolutePath
-                entries = dir.listFiles()?.sortedBy(File::getName)?.map {
-                    WorkspaceEntry(it.name, it.absolutePath, it.isDirectory, it.length(), it.lastModified())
-                }.orEmpty()
+                    BridgeClient.listWorkspace(effectiveTarget)
+                        .onSuccess { resp ->
+                            var resolvedEntries = resp.entries
+                            currentPath = resp.path
+
+                            // Detect stale proot bind-mount (e.g., permission granted after container started)
+                            if (grantedNow && resp.path == "/workspace" && resolvedEntries.isEmpty()) {
+                                val hostEntries = withContext(Dispatchers.IO) {
+                                    readLocalDirectory(policyStore.defaultWorkspaceDir)
+                                }
+                                if (hostEntries.isNotEmpty()) {
+                                    resolvedEntries = hostEntries
+                                    if (!autoRemountTriggered) {
+                                        autoRemountTriggered = true
+                                        AgentRuntimeService.restart(context)
+                                        onShowToast("检测到新文件权限尚未挂载到容器，已自动重启服务重新挂载")
+                                    } else if (showFeedback) {
+                                        onShowToast("已读取本地目录（共 ${hostEntries.size} 项），等待容器重挂载完成")
+                                    }
+                                    entries = resolvedEntries
+                                    return@onSuccess
+                                }
+                            }
+
+                            entries = resolvedEntries
+                            if (showFeedback) {
+                                onShowToast(
+                                    if (resolvedEntries.isEmpty()) "已刷新：当前目录为空"
+                                    else "已刷新：共 ${resolvedEntries.size} 项"
+                                )
+                            }
+                        }
+                        .onFailure { err ->
+                            // Fallback to direct host read if permission is granted
+                            if (grantedNow) {
+                                val localDir = policyStore.defaultWorkspaceDir
+                                val localEntries = withContext(Dispatchers.IO) { readLocalDirectory(localDir) }
+                                currentPath = localDir.absolutePath
+                                entries = localEntries
+                                if (showFeedback) {
+                                    onShowToast("容器读取失败，已回退本地目录（共 ${localEntries.size} 项）")
+                                }
+                            } else {
+                                onShowToast(err.message ?: "读取目录失败")
+                            }
+                        }
+                } else if (grantedNow) {
+                    val defaultRoot = policyStore.defaultWorkspaceDir
+                    val targetDir = if (target.startsWith(defaultRoot.absolutePath)) {
+                        File(target)
+                    } else {
+                        defaultRoot
+                    }
+                    val localEntries = withContext(Dispatchers.IO) { readLocalDirectory(targetDir) }
+                    currentPath = targetDir.absolutePath
+                    entries = localEntries
+                    if (showFeedback) {
+                        onShowToast(
+                            if (localEntries.isEmpty()) "已刷新：当前目录为空"
+                            else "已刷新：共 ${localEntries.size} 项"
+                        )
+                    }
+                } else if (showFeedback) {
+                    onShowToast("请先点击「授权文件权限」以访问 GMH_Workspace")
+                }
+            } finally {
+                isRefreshing = false
             }
         }
     }
 
-    LaunchedEffect(isConnected, hasAllFilesAccess) {
-        loadDirectory(if (isConnected) "/workspace" else policyStore.defaultWorkspaceDir.absolutePath)
+    // Re-check MANAGE_EXTERNAL_STORAGE whenever returning from system Settings
+    DisposableEffect(lifecycleOwner, isConnected, runtimeState.isRunning) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val prev = hasAllFilesAccess
+                val now = checkAllFilesAccess()
+                hasAllFilesAccess = now
+                if (!prev && now) {
+                    policyStore.ensureDefaultWorkspaceExists()
+                    autoRemountTriggered = true
+                    if (runtimeState.isRunning || isConnected) {
+                        AgentRuntimeService.restart(context)
+                        onShowToast("已获取文件权限，正在重启容器重新挂载工作区...")
+                    } else {
+                        loadDirectory(policyStore.defaultWorkspaceDir.absolutePath, showFeedback = true)
+                    }
+                } else if (now) {
+                    loadDirectory(currentPath, showFeedback = false)
+                }
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
     }
+
+    LaunchedEffect(isConnected, hasAllFilesAccess) {
+        if (isConnected) {
+            autoRemountTriggered = false
+            loadDirectory("/workspace", showFeedback = false)
+        } else if (hasAllFilesAccess) {
+            loadDirectory(policyStore.defaultWorkspaceDir.absolutePath, showFeedback = false)
+        }
+    }
+
+    val defaultHostPath = policyStore.defaultWorkspaceDir.absolutePath
+    val isAtRoot = currentPath == "/workspace" ||
+        currentPath == defaultHostPath ||
+        roots.any { it.path == currentPath }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -140,19 +271,37 @@ fun WorkspaceScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.accent
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         AppleSecondaryButton(
-                            text = "刷新",
+                            text = if (isRefreshing) "刷新中..." else "刷新",
                             icon = Icons.Rounded.Refresh,
                             verticalPadding = 9.dp,
-                            onClick = { loadDirectory(currentPath) }
+                            onClick = { loadDirectory(currentPath, showFeedback = true) }
                         )
-                        if (currentPath != "/workspace" && currentPath.startsWith("/workspace/")) {
+                        if (!isAtRoot) {
                             AppleSecondaryButton(
                                 text = "返回上级",
                                 icon = Icons.Rounded.ArrowBack,
                                 verticalPadding = 9.dp,
-                                onClick = { loadDirectory(File(currentPath).parent ?: "/workspace") }
+                                onClick = {
+                                    val parent = File(currentPath).parent ?: "/workspace"
+                                    loadDirectory(parent, showFeedback = false)
+                                }
+                            )
+                        }
+                        if (hasAllFilesAccess && (runtimeState.isRunning || isConnected)) {
+                            AppleSecondaryButton(
+                                text = "重新挂载",
+                                icon = Icons.Rounded.RestartAlt,
+                                verticalPadding = 9.dp,
+                                onClick = {
+                                    policyStore.ensureDefaultWorkspaceExists()
+                                    AgentRuntimeService.restart(context)
+                                    onShowToast("正在重启容器并重新挂载工作区...")
+                                }
                             )
                         }
                         if (!hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -168,17 +317,54 @@ fun WorkspaceScreen(
                             )
                         }
                     }
+
+                    if (roots.size > 1) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            roots.forEach { root ->
+                                val selected = currentPath == root.path || currentPath.startsWith(root.path + "/")
+                                if (selected) {
+                                    ApplePrimaryButton(
+                                        text = root.label,
+                                        verticalPadding = 7.dp,
+                                        onClick = { loadDirectory(root.path, showFeedback = false) }
+                                    )
+                                } else {
+                                    AppleSecondaryButton(
+                                        text = root.label,
+                                        verticalPadding = 7.dp,
+                                        onClick = { loadDirectory(root.path, showFeedback = false) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             if (entries.isEmpty()) {
                 AppleSectionCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "当前目录为空（默认挂载 /storage/emulated/0/GMH_Workspace -> /workspace）。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.labelSecondary,
-                        modifier = Modifier.padding(16.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "当前目录为空（默认挂载 /storage/emulated/0/GMH_Workspace -> /workspace）。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.labelSecondary
+                        )
+                        Text(
+                            text = if (hasAllFilesAccess) {
+                                "提示：若刚授予文件夹权限或刚在手机文件管理器放入文件，点击上方「重新挂载」即可同步到容器。"
+                            } else {
+                                "提示：尚未授予所有文件访问权限，请先点击上方「授权文件权限」。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.labelTertiary
+                        )
+                    }
                 }
             } else {
                 LazyColumn(
@@ -189,13 +375,15 @@ fun WorkspaceScreen(
                         AppleGlassRow(
                             onClick = {
                                 if (item.isDirectory) {
-                                    loadDirectory(item.path)
-                                } else if (isConnected) {
+                                    loadDirectory(item.path, showFeedback = false)
+                                } else if (isConnected && !item.path.startsWith("/storage/")) {
                                     scope.launch {
                                         BridgeClient.readWorkspaceFile(item.path)
                                             .onSuccess { previewFile = it }
                                             .onFailure { onShowToast(it.message ?: "无法预览") }
                                     }
+                                } else {
+                                    onShowToast("容器正在重挂载，请稍后再点击预览")
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
