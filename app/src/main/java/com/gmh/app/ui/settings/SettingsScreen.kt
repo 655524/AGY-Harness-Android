@@ -2,8 +2,13 @@ package com.gmh.app.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,6 +61,7 @@ import com.sakana.liquidglass.primitives.AppleSwitchRow
 import com.sakana.liquidglass.theme.LiquidGlassTheme
 import com.sakana.liquidglass.theme.LocalStableStatusBarTop
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun SettingsScreen(
@@ -84,7 +91,6 @@ fun SettingsScreen(
     var customModelInput by remember(settings?.selectedModel) {
         mutableStateOf(settings?.selectedModel ?: "auto")
     }
-    var newExtraDirInput by remember { mutableStateOf("") }
     var httpProxyInput by remember(settings?.proxySettings?.manualHttpProxy) {
         mutableStateOf(settings?.proxySettings?.manualHttpProxy ?: "")
     }
@@ -94,6 +100,32 @@ fun SettingsScreen(
 
     val powerManager = context.getSystemService(PowerManager::class.java)
     val isIgnoringBattery = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        val resolved = resolveTreeUriToFilePath(treeUri)
+        if (resolved == null) {
+            onShowToast("无法解析所选文件夹路径，请选择手机内部存储或 SD 卡中的文件夹")
+            return@rememberLauncherForActivityResult
+        }
+        val dir = File(resolved)
+        if (!dir.exists() || !dir.isDirectory) {
+            onShowToast("文件夹不可访问：$resolved")
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            policyStore.addAuthorizedPath(dir.canonicalPath)
+            AgentRuntimeService.restart(context)
+            val needsStoragePerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
+            if (needsStoragePerm) {
+                onShowToast("已添加目录，请同时在工作区页授予「所有文件访问权限」")
+            } else {
+                onShowToast("已挂载目录并重启容器：${dir.name}")
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -366,7 +398,15 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.labelPrimary
                 )
-                settings?.extraAuthorizedPaths?.forEach { extra ->
+                val sortedExtras = settings?.extraAuthorizedPaths?.sorted().orEmpty()
+                if (sortedExtras.isEmpty()) {
+                    Text(
+                        text = "尚未添加额外目录，当前仅开放 GMH_Workspace（/workspace）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.labelSecondary
+                    )
+                }
+                sortedExtras.forEachIndexed { idx, extra ->
                     AppleGlassRow(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -375,7 +415,18 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(extra, style = MaterialTheme.typography.bodySmall, color = colors.labelPrimary, modifier = Modifier.weight(1f))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = extra,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.labelPrimary
+                                )
+                                Text(
+                                    text = "容器路径：/mnt/extra_${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent
+                                )
+                            }
                             AppleSecondaryButton(
                                 text = "移除",
                                 textColor = colors.destructive,
@@ -391,25 +442,11 @@ fun SettingsScreen(
                         }
                     }
                 }
-                AppleGlassTextField(
-                    value = newExtraDirInput,
-                    onValueChange = { newExtraDirInput = it },
-                    placeholder = "手动添加目录（如 /storage/emulated/0/Documents）",
-                    modifier = Modifier.fillMaxWidth()
-                )
                 AppleSecondaryButton(
-                    text = "添加并重新挂载",
-                    verticalPadding = 9.dp,
-                    onClick = {
-                        if (newExtraDirInput.startsWith("/")) {
-                            scope.launch {
-                                policyStore.addAuthorizedPath(newExtraDirInput.trim())
-                                newExtraDirInput = ""
-                                AgentRuntimeService.restart(context)
-                                onShowToast("已添加授权目录并重启容器")
-                            }
-                        }
-                    },
+                    text = "选择手机文件夹并挂载",
+                    icon = Icons.Rounded.FolderOpen,
+                    verticalPadding = 10.dp,
+                    onClick = { folderPickerLauncher.launch(null) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -542,5 +579,28 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+}
+
+private fun resolveTreeUriToFilePath(treeUri: Uri): String? {
+    val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+    val parts = docId.split(":", limit = 2)
+    val volume = parts.getOrNull(0).orEmpty()
+    val relPath = parts.getOrNull(1).orEmpty().trimStart('/')
+    val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
+
+    return when {
+        volume.equals("primary", ignoreCase = true) -> {
+            if (relPath.isEmpty()) primaryRoot else "$primaryRoot/$relPath"
+        }
+        volume.equals("home", ignoreCase = true) -> {
+            if (relPath.isEmpty()) "$primaryRoot/Documents" else "$primaryRoot/Documents/$relPath"
+        }
+        volume.startsWith("raw", ignoreCase = true) && relPath.startsWith("/") -> relPath
+        volume.isNotBlank() -> {
+            val base = "/storage/$volume"
+            if (relPath.isEmpty()) base else "$base/$relPath"
+        }
+        else -> null
     }
 }
