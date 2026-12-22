@@ -79,7 +79,7 @@ export class AcpClient {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false }
       },
-      clientInfo: { name: 'GeminiHarness', version: '1.3.7' }
+      clientInfo: { name: 'GeminiHarness', version: '1.3.8' }
     });
   }
 

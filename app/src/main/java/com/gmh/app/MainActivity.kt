@@ -18,12 +18,10 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
@@ -50,7 +48,6 @@ import com.gmh.app.ui.settings.SettingsScreen
 import com.gmh.app.ui.terminal.TerminalScreen
 import com.gmh.app.ui.theme.GeminiHarnessTheme
 import com.gmh.app.ui.theme.ThemeMode
-import com.gmh.app.ui.workspace.WorkspaceScreen
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.sakana.liquidglass.navigation.GlassNavItem
 import com.sakana.liquidglass.navigation.LiquidGlassBottomNavBar
@@ -131,7 +128,6 @@ private fun GmhLiquidGlassRoot(
     val navItems = remember {
         listOf(
             GlassNavItem("chat", "对话", Icons.Outlined.ChatBubbleOutline, Icons.Rounded.ChatBubble),
-            GlassNavItem("workspace", "工作区", Icons.Outlined.FolderOpen, Icons.Rounded.Folder),
             GlassNavItem("terminal", "终端", Icons.Outlined.Terminal, Icons.Rounded.Terminal),
             GlassNavItem("settings", "设置", Icons.Outlined.Settings, Icons.Rounded.Settings)
         )
@@ -174,12 +170,8 @@ private fun GmhLiquidGlassRoot(
                     policyStore = policyStore,
                     onShowToast = { toastMessage = it }
                 )
-                1 -> WorkspaceScreen(
-                    policyStore = policyStore,
-                    onShowToast = { toastMessage = it }
-                )
-                2 -> TerminalScreen(runtimeState = runtimeState)
-                3 -> SettingsScreen(
+                1 -> TerminalScreen(runtimeState = runtimeState)
+                2 -> SettingsScreen(
                     runtimeState = runtimeState,
                     policyStore = policyStore,
                     themeMode = themeMode,

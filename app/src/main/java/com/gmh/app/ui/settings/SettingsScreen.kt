@@ -123,7 +123,7 @@ fun SettingsScreen(
             AgentRuntimeService.restart(context)
             val needsStoragePerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
             if (needsStoragePerm) {
-                onShowToast("已添加目录，请同时在工作区页授予「所有文件访问权限」")
+                onShowToast("已添加目录，请点击下方按钮授予「所有文件访问权限」")
             } else {
                 onShowToast("已挂载目录并重启容器：${dir.name}")
             }
@@ -452,6 +452,27 @@ fun SettingsScreen(
                     onClick = { folderPickerLauncher.launch(null) },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                    ApplePrimaryButton(
+                        text = "授予「所有文件访问权限」",
+                        verticalPadding = 10.dp,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
