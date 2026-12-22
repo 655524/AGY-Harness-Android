@@ -32,10 +32,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
@@ -63,8 +68,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +96,7 @@ import com.sakana.liquidglass.motion.toAnchorBoundsPx
 import com.sakana.liquidglass.primitives.AppleGlassRow
 import com.sakana.liquidglass.primitives.AppleGlassTextField
 import com.sakana.liquidglass.primitives.ApplePrimaryButton
+import com.sakana.liquidglass.primitives.AppleSecondaryButton
 import com.sakana.liquidglass.primitives.AppleSectionCard
 import com.sakana.liquidglass.primitives.LiquidPulseOrb
 import com.sakana.liquidglass.surface.LiquidGlassCircleButton
@@ -148,6 +158,8 @@ fun ChatScreen(
     var showUsagePopover by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
 
+    val clipboardManager = LocalClipboardManager.current
+    var selectedMessageForAction by remember { mutableStateOf<ChatMessage?>(null) }
     var historyAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
     var usageAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
     var modelAnchor by remember { mutableStateOf<AnchorBoundsPx?>(null) }
@@ -410,7 +422,21 @@ fun ChatScreen(
             ) {
                 items(messages, key = { it.id }) { msg ->
                     val isActiveStreaming = isGenerating && msg.id == messages.lastOrNull()?.id && !msg.isUser
-                    ChatMessageCard(message = msg, isActiveStreaming = isActiveStreaming)
+                    ChatMessageCard(
+                        message = msg,
+                        isActiveStreaming = isActiveStreaming,
+                        onCopyFull = {
+                            clipboardManager.setText(AnnotatedString(msg.text))
+                            onShowToast("已复制全文")
+                        },
+                        onQuoteAsk = {
+                            val snippet = msg.text.trim().take(240)
+                            val quoted = snippet.lines().joinToString("\n") { "> $it" }
+                            inputText = "$quoted\n\n"
+                            onShowToast("已引用到输入框")
+                        },
+                        onOpenSelectAction = { selectedMessageForAction = msg }
+                    )
                 }
                 if (isGenerating && (messages.isEmpty() || messages.last().isUser)) {
                     item(key = "pending_thinking_indicator") {
@@ -821,13 +847,46 @@ fun ChatScreen(
                 }
             }
         }
+
+        // 4) Free-selection & Follow-up Action Overlay for Gemini replies
+        selectedMessageForAction?.let { targetMsg ->
+            TextSelectionActionOverlay(
+                backdrop = chatBackdrop,
+                fullText = targetMsg.text,
+                onCopy = { selected ->
+                    clipboardManager.setText(AnnotatedString(selected))
+                    selectedMessageForAction = null
+                    onShowToast("已复制选中内容")
+                },
+                onAskAbout = { selected ->
+                    val quoted = selected.trim().lines().joinToString("\n") { "> $it" }
+                    inputText = "关于以下内容：\n$quoted\n\n"
+                    selectedMessageForAction = null
+                    onShowToast("已填入追问内容")
+                },
+                onExplain = { selected ->
+                    val quoted = selected.trim().lines().joinToString("\n") { "> $it" }
+                    selectedMessageForAction = null
+                    if (isConnected) {
+                        BridgeClient.sendPrompt("请详细解释以下内容：\n$quoted")
+                    } else {
+                        inputText = "请详细解释以下内容：\n$quoted"
+                        onShowToast("服务未连接，已填入输入框")
+                    }
+                },
+                onDismiss = { selectedMessageForAction = null }
+            )
+        }
     }
 }
 
 @Composable
 private fun ChatMessageCard(
     message: ChatMessage,
-    isActiveStreaming: Boolean = false
+    isActiveStreaming: Boolean = false,
+    onCopyFull: () -> Unit = {},
+    onQuoteAsk: () -> Unit = {},
+    onOpenSelectAction: () -> Unit = {}
 ) {
     val colors = LiquidGlassTheme.colors
     val isThinkingLive = isActiveStreaming && message.thought.isNotBlank() && message.text.isBlank()
@@ -985,10 +1044,168 @@ private fun ChatMessageCard(
 
             if (message.text.isNotBlank()) {
                 if (message.isUser) {
-                    Text(text = message.text, style = MaterialTheme.typography.bodyMedium, color = colors.labelPrimary)
+                    SelectionContainer {
+                        Text(text = message.text, style = MaterialTheme.typography.bodyMedium, color = colors.labelPrimary)
+                    }
                 } else {
                     MarkdownMessageView(text = message.text)
                 }
+            }
+
+            if (!message.isUser && message.text.isNotBlank() && !isActiveStreaming) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppleSecondaryButton(
+                        text = "复制",
+                        icon = Icons.Rounded.ContentCopy,
+                        verticalPadding = 6.dp,
+                        cornerRadius = 10.dp,
+                        onClick = onCopyFull
+                    )
+                    AppleSecondaryButton(
+                        text = "引用提问",
+                        icon = Icons.Rounded.FormatQuote,
+                        verticalPadding = 6.dp,
+                        cornerRadius = 10.dp,
+                        onClick = onQuoteAsk
+                    )
+                    AppleSecondaryButton(
+                        text = "自由选词",
+                        icon = Icons.Rounded.QuestionAnswer,
+                        textColor = colors.accent,
+                        verticalPadding = 6.dp,
+                        cornerRadius = 10.dp,
+                        onClick = onOpenSelectAction
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextSelectionActionOverlay(
+    backdrop: com.kyant.backdrop.Backdrop,
+    fullText: String,
+    onCopy: (String) -> Unit,
+    onAskAbout: (String) -> Unit,
+    onExplain: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LiquidGlassTheme.colors
+    var fieldValue by remember(fullText) { mutableStateOf(TextFieldValue(fullText)) }
+    val selectedText = remember(fieldValue) {
+        val sel = fieldValue.selection
+        if (!sel.collapsed) {
+            fieldValue.text.substring(sel.min.coerceIn(0, fieldValue.text.length), sel.max.coerceIn(0, fieldValue.text.length))
+        } else {
+            ""
+        }
+    }
+    val effectiveText = selectedText.ifBlank { fullText }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .padding(horizontal = 18.dp, vertical = 32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        LiquidGlassSurface(
+            backdrop = backdrop,
+            shape = RoundedCornerShape(28.dp),
+            strongTint = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (selectedText.isNotBlank()) "已选中 ${selectedText.length} 字" else "长按拖动选择文字",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.labelPrimary
+                    )
+                    AppleSecondaryButton(
+                        text = "关闭",
+                        verticalPadding = 6.dp,
+                        cornerRadius = 10.dp,
+                        onClick = onDismiss
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(min = 120.dp, max = 340.dp)
+                        .background(
+                            if (colors.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    BasicTextField(
+                        value = fieldValue,
+                        onValueChange = { fieldValue = it.copy(text = fullText) },
+                        readOnly = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.labelPrimary),
+                        cursorBrush = SolidColor(colors.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppleSecondaryButton(
+                        text = if (selectedText.isNotBlank()) "复制选中" else "复制全文",
+                        icon = Icons.Rounded.ContentCopy,
+                        verticalPadding = 10.dp,
+                        onClick = { onCopy(effectiveText) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    AppleSecondaryButton(
+                        text = "解释这段",
+                        verticalPadding = 10.dp,
+                        onClick = { onExplain(effectiveText) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                ApplePrimaryButton(
+                    text = if (selectedText.isNotBlank()) "针对选中内容提问" else "引用全文提问",
+                    icon = Icons.Rounded.QuestionAnswer,
+                    verticalPadding = 10.dp,
+                    onClick = { onAskAbout(effectiveText) },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

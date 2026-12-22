@@ -37,7 +37,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gmh.app.core.proxy.ProxyConfigResolver
@@ -73,6 +75,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val colors = LiquidGlassTheme.colors
     val statusBarTop = LocalStableStatusBarTop.current
@@ -564,6 +567,31 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                AppleSecondaryButton(
+                    text = "复制上次崩溃日志（排查闪退用）",
+                    verticalPadding = 9.dp,
+                    onClick = {
+                        val extFile = File(context.getExternalFilesDir(null) ?: context.filesDir, "last_crash.txt")
+                        val intFile = File(context.filesDir, "last_crash.txt")
+                        val target = when {
+                            extFile.exists() -> extFile
+                            intFile.exists() -> intFile
+                            else -> null
+                        }
+                        if (target != null) {
+                            val text = runCatching { target.readText() }.getOrDefault("")
+                            if (text.isNotBlank()) {
+                                clipboardManager.setText(AnnotatedString(text.take(6000)))
+                                onShowToast("已复制崩溃日志，可直接粘贴发我")
+                            } else {
+                                onShowToast("崩溃日志为空")
+                            }
+                        } else {
+                            onShowToast("暂无崩溃记录")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 AppleSecondaryButton(
                     text = "一键卸载本地环境（保留设置与工作区）",
                     icon = Icons.Rounded.DeleteOutline,

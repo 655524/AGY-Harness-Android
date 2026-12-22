@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,7 +74,8 @@ fun MarkdownMessageView(text: String, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
     val blocks = parseMarkdownBlocks(text)
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    SelectionContainer {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
                 is MdBlock.Paragraph -> {
@@ -99,10 +102,12 @@ fun MarkdownMessageView(text: String, modifier: Modifier = Modifier) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            TextButton(
-                                onClick = { clipboard.setText(AnnotatedString(block.code)) }
-                            ) {
-                                Text("复制", style = MaterialTheme.typography.labelSmall)
+                            DisableSelection {
+                                TextButton(
+                                    onClick = { clipboard.setText(AnnotatedString(block.code)) }
+                                ) {
+                                    Text("复制", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                         Text(
@@ -115,6 +120,7 @@ fun MarkdownMessageView(text: String, modifier: Modifier = Modifier) {
                     }
                 }
             }
+        }
         }
     }
 }

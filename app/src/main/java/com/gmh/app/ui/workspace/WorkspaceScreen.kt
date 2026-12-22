@@ -91,7 +91,6 @@ fun WorkspaceScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = context as? LifecycleOwner
     val scope = rememberCoroutineScope()
     val colors = LiquidGlassTheme.colors
     val statusBarTop = LocalStableStatusBarTop.current
@@ -105,16 +104,24 @@ fun WorkspaceScreen(
     var currentPath by remember { mutableStateOf("/workspace") }
     var entries by remember { mutableStateOf<List<WorkspaceEntry>>(emptyList()) }
     var isRefreshing by remember { mutableStateOf(false) }
-    var autoRemountTriggered by remember { mutableStateOf(false) }
     var previewFile by remember { mutableStateOf<WorkspaceReadResponse?>(null) }
     var diffText by remember { mutableStateOf<String?>(null) }
 
     fun readLocalDirectory(targetDir: File): List<WorkspaceEntry> = runCatching {
         targetDir.listFiles()
-            ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
-            ?.map {
-                WorkspaceEntry(it.name, it.absolutePath, it.isDirectory, it.length(), it.lastModified())
+            ?.take(300)
+            ?.mapNotNull { f ->
+                runCatching {
+                    WorkspaceEntry(
+                        name = f.name ?: return@runCatching null,
+                        path = f.absolutePath,
+                        isDirectory = f.isDirectory,
+                        size = runCatching { f.length() }.getOrDefault(0L),
+                        mtimeMs = runCatching { f.lastModified() }.getOrDefault(0L)
+                    )
+                }.getOrNull()
             }
+            ?.sortedWith(compareByDescending<WorkspaceEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
             .orEmpty()
     }.getOrDefault(emptyList())
 
@@ -201,25 +208,8 @@ fun WorkspaceScreen(
         }
     }
 
-    // Re-check MANAGE_EXTERNAL_STORAGE whenever returning from system Settings
-    DisposableEffect(lifecycleOwner, isConnected, runtimeState.isRunning) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val prev = hasAllFilesAccess
-                val now = checkAllFilesAccess()
-                hasAllFilesAccess = now
-                if (!prev && now) {
-                    loadDirectory(currentPath, showFeedback = true)
-                }
-            }
-        }
-        lifecycleOwner?.lifecycle?.addObserver(observer)
-        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
-    }
-
     LaunchedEffect(isConnected, hasAllFilesAccess) {
         if (isConnected) {
-            autoRemountTriggered = false
             loadDirectory("/workspace", showFeedback = false)
         } else if (hasAllFilesAccess) {
             loadDirectory(policyStore.defaultWorkspaceDir.absolutePath, showFeedback = false)
@@ -358,6 +348,9 @@ fun WorkspaceScreen(
                 }
             } else {
                 LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                     contentPadding = PaddingValues(bottom = 110.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
