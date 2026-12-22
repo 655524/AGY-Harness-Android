@@ -49,6 +49,7 @@ object BridgeClient {
     @Volatile private var token: String? = null
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var shouldReconnect = false
+    @Volatile private var thoughtStartedAtMs: Long = 0L
     @Volatile private var sessionStore: SessionHistoryStore? = null
 
     private val _connected = MutableStateFlow(false)
@@ -296,6 +297,7 @@ object BridgeClient {
                 )
             }
             "chat.done" -> {
+                thoughtStartedAtMs = 0L
                 _isGenerating.value = false
                 val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull
                 syncActiveSessionMessages(_messages.value, acpSessionIdOverride = sid)
@@ -324,20 +326,38 @@ object BridgeClient {
     }
 
     private fun appendAssistantDelta(channel: String, chunk: String) {
+        val now = System.currentTimeMillis()
         val list = _messages.value.toMutableList()
         if (list.isEmpty() || list.last().isUser) {
+            thoughtStartedAtMs = if (channel == "thought") now else 0L
             list += ChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
                 text = if (channel == "text") chunk else "",
-                thought = if (channel == "thought") chunk else ""
+                thought = if (channel == "thought") chunk else "",
+                thoughtDurationMs = 0L
             )
         } else {
             val last = list.removeAt(list.lastIndex)
             list += if (channel == "thought") {
-                last.copy(thought = last.thought + chunk)
+                if (thoughtStartedAtMs == 0L) thoughtStartedAtMs = now
+                val elapsed = (now - thoughtStartedAtMs).coerceAtLeast(0L)
+                last.copy(
+                    thought = last.thought + chunk,
+                    thoughtDurationMs = elapsed
+                )
             } else {
-                last.copy(text = last.text + chunk)
+                val finalThoughtMs = if (thoughtStartedAtMs > 0L && last.text.isEmpty()) {
+                    val elapsed = (now - thoughtStartedAtMs).coerceAtLeast(last.thoughtDurationMs)
+                    thoughtStartedAtMs = 0L
+                    elapsed
+                } else {
+                    last.thoughtDurationMs
+                }
+                last.copy(
+                    text = last.text + chunk,
+                    thoughtDurationMs = finalThoughtMs
+                )
             }
         }
         _messages.value = list

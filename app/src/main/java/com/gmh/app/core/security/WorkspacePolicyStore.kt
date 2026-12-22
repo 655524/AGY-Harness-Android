@@ -34,7 +34,7 @@ class WorkspacePolicyStore(private val context: Context) {
     private val proxyHttpsKey = stringPreferencesKey("proxy_manual_https")
 
     val defaultWorkspaceDir: File
-        get() = File(Environment.getExternalStorageDirectory(), "GMH_Workspace")
+        get() = Environment.getExternalStorageDirectory()
 
     val settingsFlow: Flow<AppSettings> = context.gmhDataStore.data.map { prefs ->
         AppSettings(

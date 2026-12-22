@@ -1,5 +1,10 @@
 package com.gmh.app.ui.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,7 +12,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,6 +22,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -86,6 +94,7 @@ import com.sakana.liquidglass.surface.LiquidGlassSurface
 import com.sakana.liquidglass.theme.LiquidGlassTheme
 import com.sakana.liquidglass.theme.LocalStableStatusBarTop
 import com.sakana.liquidglass.theme.rememberLiquidGlassBackdrop
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -400,7 +409,31 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    ChatMessageCard(message = msg)
+                    val isActiveStreaming = isGenerating && msg.id == messages.lastOrNull()?.id && !msg.isUser
+                    ChatMessageCard(message = msg, isActiveStreaming = isActiveStreaming)
+                }
+                if (isGenerating && (messages.isEmpty() || messages.last().isUser)) {
+                    item(key = "pending_thinking_indicator") {
+                        AppleSectionCard(
+                            cornerRadius = 20.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                LiquidPulseOrb(size = 18.dp)
+                                Text(
+                                    text = "Gemini 正在思考...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.labelSecondary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -792,10 +825,39 @@ fun ChatScreen(
 }
 
 @Composable
-private fun ChatMessageCard(message: ChatMessage) {
+private fun ChatMessageCard(
+    message: ChatMessage,
+    isActiveStreaming: Boolean = false
+) {
     val colors = LiquidGlassTheme.colors
-    var expandThought by remember { mutableStateOf(false) }
+    val isThinkingLive = isActiveStreaming && message.thought.isNotBlank() && message.text.isBlank()
+    var userToggledThought by remember(message.id) { mutableStateOf<Boolean?>(null) }
+    val expandThought = userToggledThought ?: isThinkingLive
+    var liveElapsedMs by remember(message.id) { mutableStateOf(message.thoughtDurationMs) }
     var expandTools by remember { mutableStateOf(false) }
+    val thoughtScrollState = rememberScrollState()
+
+    LaunchedEffect(isThinkingLive, message.thoughtDurationMs) {
+        if (isThinkingLive) {
+            val baseStart = System.currentTimeMillis() - message.thoughtDurationMs
+            while (true) {
+                liveElapsedMs = (System.currentTimeMillis() - baseStart).coerceAtLeast(message.thoughtDurationMs)
+                delay(200)
+            }
+        } else {
+            liveElapsedMs = message.thoughtDurationMs
+        }
+    }
+
+    LaunchedEffect(message.thought.length, expandThought, isThinkingLive) {
+        if (expandThought && isThinkingLive) {
+            thoughtScrollState.scrollTo(thoughtScrollState.maxValue)
+        }
+    }
+
+    val durationSecText = remember(liveElapsedMs) {
+        if (liveElapsedMs >= 500L) String.format("%.1fs", liveElapsedMs / 1000f) else ""
+    }
 
     AppleSectionCard(
         cornerRadius = 20.dp,
@@ -808,31 +870,86 @@ private fun ChatMessageCard(message: ChatMessage) {
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = if (message.isUser) "你" else "Gemini",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (message.isUser) colors.secondaryAccent else colors.accent
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (message.isUser) "你" else "Gemini",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (message.isUser) colors.secondaryAccent else colors.accent
+                )
+                if (isThinkingLive) {
+                    LiquidPulseOrb(size = 12.dp)
+                }
+            }
 
             if (message.thought.isNotBlank()) {
+                val headerLabel = when {
+                    isThinkingLive && durationSecText.isNotEmpty() -> "思考中 · $durationSecText"
+                    isThinkingLive -> "正在思考..."
+                    durationSecText.isNotEmpty() && !expandThought -> "已思考 $durationSecText（点击展开）"
+                    durationSecText.isNotEmpty() -> "已思考 $durationSecText"
+                    expandThought -> "思考过程"
+                    else -> "思考过程（点击展开）"
+                }
                 AppleGlassRow(
-                    onClick = { expandThought = !expandThought },
+                    onClick = { userToggledThought = !expandThought },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
-                        Text(
-                            text = if (expandThought) "▼ 思考过程" else "▶ 思考过程（点击展开）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.labelSecondary
-                        )
-                        if (expandThought) {
-                            Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text(
-                                text = message.thought,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.labelSecondary
+                                text = if (expandThought) "▼" else "▶",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isThinkingLive) colors.accent else colors.labelSecondary
                             )
+                            Text(
+                                text = headerLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isThinkingLive) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isThinkingLive) colors.accent else colors.labelSecondary
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = expandThought,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.dp)
+                                        .fillMaxHeight()
+                                        .background(
+                                            if (isThinkingLive) colors.accent.copy(alpha = 0.75f)
+                                            else colors.labelTertiary.copy(alpha = 0.45f),
+                                            RoundedCornerShape(999.dp)
+                                        )
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(thoughtScrollState)
+                                ) {
+                                    Text(
+                                        text = message.thought.trim(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.labelSecondary
+                                    )
+                                }
+                            }
                         }
                     }
                 }

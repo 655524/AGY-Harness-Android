@@ -3,6 +3,46 @@ import fs from 'node:fs';
 import net from 'node:net';
 
 const SOCK_PATH = '/run/gmh-open-url.sock';
+const AUTH_HINT_PATH = '/root/.gmh_auth_hint.json';
+
+function readAuthHint() {
+  try {
+    if (!fs.existsSync(AUTH_HINT_PATH)) return null;
+    const data = JSON.parse(fs.readFileSync(AUTH_HINT_PATH, 'utf8'));
+    if (data && data.loggedIn === true) {
+      return {
+        authenticated: true,
+        mode: data.mode || 'oauth',
+        email: data.email || 'Google 账号 (Antigravity)',
+        checking: false
+      };
+    }
+  } catch (_) {}
+  return null;
+}
+
+function writeAuthHint(status) {
+  try {
+    if (status && status.authenticated && status.mode !== 'api_key') {
+      fs.writeFileSync(
+        AUTH_HINT_PATH,
+        JSON.stringify({
+          loggedIn: true,
+          mode: status.mode || 'oauth',
+          email: status.email || 'Google 账号 (Antigravity)',
+          updatedAt: Date.now()
+        }),
+        'utf8'
+      );
+    }
+  } catch (_) {}
+}
+
+function clearAuthHint() {
+  try {
+    if (fs.existsSync(AUTH_HINT_PATH)) fs.unlinkSync(AUTH_HINT_PATH);
+  } catch (_) {}
+}
 
 function runAgyStatusOnce(timeoutMs = 25_000) {
   return new Promise((resolve) => {
@@ -19,12 +59,13 @@ function runAgyStatusOnce(timeoutMs = 25_000) {
         }
       },
       (err, stdout, stderr) => {
-        const out = `${stdout || ''} ${stderr || ''}`;
+        const out = `${stdout || ''} ${stderr || ''}`.trim();
         if (!err) {
           const emailMatch = out.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
           resolve({
             ok: true,
-            transient: false,
+            definitiveUnauth: false,
+            output: out,
             status: {
               authenticated: true,
               mode: 'oauth',
@@ -34,11 +75,18 @@ function runAgyStatusOnce(timeoutMs = 25_000) {
           });
           return;
         }
-        // Killed/timeout or transient spawn error vs clean exit code 1 (genuinely not signed in)
-        const isTransient = Boolean(err.killed || err.signal || err.code === 'ETIMEDOUT' || err.code === 'EAGAIN');
+        // Only treat as definitively logged out if CLI explicitly says not logged in / unauthenticated
+        const lower = out.toLowerCase();
+        const definitiveUnauth = !err.killed && !err.signal && (
+          lower.includes('not logged in') ||
+          lower.includes('not signed in') ||
+          lower.includes('not authenticated') ||
+          lower.includes('no active session')
+        );
         resolve({
           ok: false,
-          transient: isTransient,
+          definitiveUnauth,
+          output: out || err.message || '',
           status: {
             authenticated: false,
             mode: 'none',
@@ -58,7 +106,9 @@ export class OAuthBridge {
     this.loginProc = null;
     this.loginExitPromise = null;
     this.inflightStatusPromise = null;
-    this.cachedStatus = this._apiKeyStatusOrNull() || {
+    const apiKey = this._apiKeyStatusOrNull();
+    const hint = readAuthHint();
+    this.cachedStatus = apiKey || hint || {
       authenticated: false,
       mode: 'none',
       email: null,
@@ -75,6 +125,31 @@ export class OAuthBridge {
       email: 'Gemini API Key',
       checking: false
     };
+  }
+
+  markAuthenticated(email = null) {
+    const status = {
+      authenticated: true,
+      mode: 'oauth',
+      email: email || this.cachedStatus?.email || 'Google 账号 (Antigravity)',
+      checking: false
+    };
+    this.cachedStatus = status;
+    writeAuthHint(status);
+    this.broadcast({ type: 'oauth.status', ...status });
+    return status;
+  }
+
+  markAuthExpired() {
+    clearAuthHint();
+    this.cachedStatus = {
+      authenticated: false,
+      mode: 'none',
+      email: null,
+      checking: false
+    };
+    this.broadcast({ type: 'oauth.status', ...this.cachedStatus });
+    return this.cachedStatus;
   }
 
   startUnixSocket() {
@@ -116,21 +191,36 @@ export class OAuthBridge {
       return await this.inflightStatusPromise;
     }
 
-    this.cachedStatus = { ...this.cachedStatus, checking: true };
-    if (!silent) {
-      this.broadcast({ type: 'oauth.status', ...this.cachedStatus });
+    const savedHint = readAuthHint();
+    // If we already have a saved login hint, keep showing authenticated while verifying in background
+    if (!savedHint) {
+      this.cachedStatus = { ...this.cachedStatus, checking: true };
+      if (!silent) {
+        this.broadcast({ type: 'oauth.status', ...this.cachedStatus });
+      }
     }
 
     this.inflightStatusPromise = (async () => {
       try {
-        // Query unmodified Antigravity CLI natively without touching credential files
         let attempt = await runAgyStatusOnce(25_000);
-        if (!attempt.ok && attempt.transient) {
-          // Cold proot/VPN startup may take longer on first attempt; retry once before marking logged out
-          await new Promise((r) => setTimeout(r, 2500));
+        if (!attempt.ok && !attempt.definitiveUnauth) {
+          await new Promise((r) => setTimeout(r, 2000));
           attempt = await runAgyStatusOnce(25_000);
         }
-        this.cachedStatus = attempt.status;
+
+        if (attempt.ok) {
+          this.cachedStatus = attempt.status;
+          writeAuthHint(attempt.status);
+        } else if (savedHint && !attempt.definitiveUnauth) {
+          // `agy login --status` timed out or failed transiently under proot; keep saved hint
+          this.cachedStatus = savedHint;
+        } else if (attempt.definitiveUnauth) {
+          clearAuthHint();
+          this.cachedStatus = attempt.status;
+        } else {
+          this.cachedStatus = attempt.status;
+        }
+
         if (!silent) {
           this.broadcast({ type: 'oauth.status', ...this.cachedStatus });
         }
@@ -150,7 +240,6 @@ export class OAuthBridge {
       return apiKeyStatus;
     }
 
-    // Synchronous fallback used only when a synchronous return is required; uses generous timeout
     try {
       const res = spawnSync('agy', ['login', '--status'], {
         encoding: 'utf8',
@@ -170,9 +259,16 @@ export class OAuthBridge {
           email: emailMatch ? emailMatch[0] : 'Google 账号 (Antigravity)',
           checking: false
         };
+        writeAuthHint(this.cachedStatus);
         return this.cachedStatus;
       }
     } catch (_) {}
+
+    const savedHint = readAuthHint();
+    if (savedHint) {
+      this.cachedStatus = savedHint;
+      return savedHint;
+    }
 
     this.cachedStatus = {
       authenticated: false,
@@ -200,7 +296,6 @@ export class OAuthBridge {
           NO_PROXY: '127.0.0.1,localhost,::1',
           no_proxy: '127.0.0.1,localhost,::1'
         },
-        // Keep stdin open as a pipe so headless authorization codes (4/0...) can be written directly!
         stdio: ['pipe', 'pipe', 'pipe']
       });
       currentProc = proc;
@@ -226,11 +321,13 @@ export class OAuthBridge {
         reject(err);
       });
 
-      proc.on('exit', async () => {
-        // CRITICAL: Only clear references if this exiting process is still the active loginProc!
+      proc.on('exit', async (code) => {
         if (this.loginProc === proc) {
           this.loginProc = null;
           this.loginExitPromise = null;
+          if (code === 0) {
+            this.markAuthenticated();
+          }
           const status = await this.refreshAuthStatus();
           resolve(status);
         } else {
@@ -257,14 +354,7 @@ export class OAuthBridge {
       });
     } catch (_) {}
 
-    this.cachedStatus = {
-      authenticated: false,
-      mode: 'none',
-      email: null,
-      checking: false
-    };
-    this.broadcast({ type: 'oauth.status', ...this.cachedStatus });
-    return this.cachedStatus;
+    return this.markAuthExpired();
   }
 
   async relayManualCallback(input) {
@@ -273,7 +363,6 @@ export class OAuthBridge {
       throw new Error('请粘贴授权码或本地回调链接');
     }
 
-    // Mode 1: Localhost OAuth callback URL
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       let parsed;
       try {
@@ -289,7 +378,6 @@ export class OAuthBridge {
       return { httpStatus: resp.status, ...status };
     }
 
-    // Mode 2: Antigravity headless authorization code (e.g. "4/0Abc...") piped to running `agy login` stdin
     const activeProc = this.loginProc;
     const activeExit = this.loginExitPromise;
     if (!activeProc || activeProc.killed || !activeProc.stdin?.writable) {
@@ -298,7 +386,6 @@ export class OAuthBridge {
 
     activeProc.stdin.write(trimmed + '\n');
 
-    // Wait up to 25s for `agy login` to exchange token & fetch userinfo over VPN
     if (activeExit) {
       await Promise.race([
         activeExit.catch(() => {}),

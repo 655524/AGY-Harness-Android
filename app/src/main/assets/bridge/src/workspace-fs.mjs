@@ -19,7 +19,7 @@ export class WorkspaceFs {
   listRoots() {
     return this.roots.map((root, idx) => ({
       id: idx === 0 ? 'default' : `extra_${idx}`,
-      label: idx === 0 ? 'GMH_Workspace (/workspace)' : path.basename(root),
+      label: idx === 0 ? '整机存储 (/workspace)' : path.basename(root),
       path: root,
       exists: fs.existsSync(root)
     }));

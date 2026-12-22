@@ -108,6 +108,7 @@ data class ChatMessage(
     val isUser: Boolean,
     val text: String,
     val thought: String = "",
+    val thoughtDurationMs: Long = 0L,
     val toolCalls: List<ToolCallItem> = emptyList()
 )
 

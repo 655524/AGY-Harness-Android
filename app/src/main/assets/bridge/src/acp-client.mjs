@@ -55,8 +55,12 @@ export class AcpClient {
     this.proc.stderr.on('data', (chunk) => {
       const text = chunk.toString('utf8');
       this.broadcast({ type: 'terminal.io', stream: 'acp-log', data: text });
+      if (/authentication required|not authenticated|please run.*agy login/i.test(text)) {
+        this.oauthBridge.markAuthExpired();
+      }
       const match = text.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/);
       if (match) {
+        this.oauthBridge.markAuthExpired();
         this.broadcast({ type: 'oauth.open_url', url: match[0] });
       }
     });
@@ -75,7 +79,7 @@ export class AcpClient {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false }
       },
-      clientInfo: { name: 'GeminiHarness', version: '1.3.3' }
+      clientInfo: { name: 'GeminiHarness', version: '1.3.5' }
     });
   }
 
@@ -186,13 +190,8 @@ export class AcpClient {
     if (res?.usage) {
       this._emitUsageIfPresent(res.usage);
     }
-    const status = this.oauthBridge.getAuthStatus();
-    this.broadcast({
-      type: 'oauth.status',
-      authenticated: true,
-      mode: status.mode !== 'none' ? status.mode : 'oauth',
-      email: status.email || 'Google 账号 (Antigravity)'
-    });
+    const cached = this.oauthBridge.getCachedAuthStatus();
+    this.oauthBridge.markAuthenticated(cached?.email || null);
     this.broadcast({ type: 'chat.done', stopReason: res?.stopReason || 'end_turn', sessionId: sid });
     return res;
   }
@@ -284,6 +283,24 @@ export class AcpClient {
     }
   }
 
+  _extractTextContent(content) {
+    if (!content) return '';
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((item) => {
+          if (typeof item === 'string') return item;
+          if (item && typeof item === 'object') return item.text || item.thought || '';
+          return '';
+        })
+        .join('');
+    }
+    if (typeof content === 'object') {
+      return content.text || content.thought || '';
+    }
+    return '';
+  }
+
   _handleSessionUpdate(params) {
     const update = params.update || params;
     const kind = update.sessionUpdate || update.type || '';
@@ -293,11 +310,21 @@ export class AcpClient {
     }
 
     if (kind === 'agent_message_chunk') {
-      const text = update.content?.text || '';
+      const text = this._extractTextContent(update.content ?? update.text);
       if (text) this.broadcast({ type: 'chat.delta', channel: 'text', text });
-    } else if (kind === 'agent_thought_chunk') {
-      const text = update.content?.text || '';
+    } else if (kind === 'agent_thought_chunk' || kind === 'thought' || kind === 'thinking') {
+      const text = this._extractTextContent(update.content ?? update.thought ?? update.text);
       if (text) this.broadcast({ type: 'chat.delta', channel: 'thought', text });
+    } else if (kind === 'plan' && Array.isArray(update.entries) && update.entries.length > 0) {
+      const lines = update.entries
+        .map((e) => {
+          const mark = e.status === 'completed' ? '✓' : (e.status === 'in_progress' ? '▸' : '·');
+          return `${mark} ${e.content || e.title || ''}`.trim();
+        })
+        .filter(Boolean);
+      if (lines.length > 0) {
+        this.broadcast({ type: 'chat.delta', channel: 'thought', text: `\n[计划]\n${lines.join('\n')}\n` });
+      }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       const tc = update.toolCall || update;
       const targetPath = tc.locations?.[0]?.path || tc.rawInput?.path || tc.rawInput?.file_path || '';

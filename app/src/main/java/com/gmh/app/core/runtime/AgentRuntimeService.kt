@@ -17,10 +17,13 @@ import com.gmh.app.core.security.SecureApiKeyStore
 import com.gmh.app.core.security.SessionTokenManager
 import com.gmh.app.core.security.WorkspacePolicyStore
 import com.gmh.app.data.remote.BridgeClient
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +44,11 @@ data class RuntimeState(
 
 class AgentRuntimeService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        appendProotLog("[GMH] 后台协程异常: ${throwable.message}")
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    private val lifecycleMutex = Mutex()
     @Volatile
     private var bridgeProcess: Process? = null
 
@@ -56,14 +63,16 @@ class AgentRuntimeService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RESTART -> {
-                startForegroundInternal("正在重启本地容器与桥接服务...")
+                runCatching { startForegroundInternal("正在重启本地容器与桥接服务...") }
                 serviceScope.launch {
-                    stopBridgeProcess()
+                    lifecycleMutex.withLock {
+                        stopBridgeProcess()
+                    }
                     launchProotBridge()
                 }
             }
             ACTION_START, null -> {
-                startForegroundInternal("正在启动本地容器与桥接服务...")
+                runCatching { startForegroundInternal("正在启动本地容器与桥接服务...") }
                 if (bridgeProcess == null || bridgeProcess?.isAlive != true) {
                     serviceScope.launch { launchProotBridge() }
                 }
@@ -134,24 +143,28 @@ class AgentRuntimeService : Service() {
             }
 
             serviceScope.launch {
-                proc.errorStream.bufferedReader().useLines { lines ->
-                    lines.forEach { appendProotLog("[stderr] $it") }
+                runCatching {
+                    proc.errorStream.bufferedReader().useLines { lines ->
+                        lines.forEach { appendProotLog("[stderr] $it") }
+                    }
                 }
             }
 
             serviceScope.launch {
-                proc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        appendProotLog(line)
-                        if (line.startsWith("GMH_BRIDGE_READY")) {
-                            updateState(
-                                isRunning = true,
-                                isBridgeReady = true,
-                                port = port,
-                                msg = "运行中 · 127.0.0.1:$port（已鉴权）"
-                            )
-                            startForegroundInternal("GMH 运行中 · 127.0.0.1:$port")
-                            BridgeClient.connect(port, token)
+                runCatching {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            appendProotLog(line)
+                            if (line.startsWith("GMH_BRIDGE_READY")) {
+                                updateState(
+                                    isRunning = true,
+                                    isBridgeReady = true,
+                                    port = port,
+                                    msg = "运行中 · 127.0.0.1:$port（已鉴权）"
+                                )
+                                runCatching { startForegroundInternal("GMH 运行中 · 127.0.0.1:$port") }
+                                BridgeClient.connect(port, token)
+                            }
                         }
                     }
                 }
@@ -171,10 +184,11 @@ class AgentRuntimeService : Service() {
     }
 
     private fun stopBridgeProcess() {
-        BridgeClient.disconnect()
-        SessionTokenManager.clear()
-        bridgeProcess?.destroy()
+        runCatching { BridgeClient.disconnect() }
+        runCatching { SessionTokenManager.clear() }
+        val proc = bridgeProcess
         bridgeProcess = null
+        runCatching { proc?.destroy() }
         updateState(isRunning = false, isBridgeReady = false, port = null, msg = "已停止")
     }
 

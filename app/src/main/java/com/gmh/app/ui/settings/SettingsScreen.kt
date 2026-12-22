@@ -394,14 +394,14 @@ fun SettingsScreen(
                 )
 
                 Text(
-                    "授权工作目录（默认仅挂载 GMH_Workspace）",
+                    "授权工作目录（默认已挂载整机存储 /storage/emulated/0 -> /workspace）",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.labelPrimary
                 )
                 val sortedExtras = settings?.extraAuthorizedPaths?.sorted().orEmpty()
                 if (sortedExtras.isEmpty()) {
                     Text(
-                        text = "尚未添加额外目录，当前仅开放 GMH_Workspace（/workspace）。",
+                        text = "已默认开放整机内部存储（/storage/emulated/0 -> /workspace），如需挂载外置 SD 卡可点下方添加。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.labelSecondary
                     )

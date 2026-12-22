@@ -30,7 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
@@ -199,7 +199,7 @@ fun WorkspaceScreen(
                         )
                     }
                 } else if (showFeedback) {
-                    onShowToast("请先点击「授权文件权限」以访问 GMH_Workspace")
+                    onShowToast("请先点击「授权文件权限」以访问整机存储")
                 }
             } finally {
                 isRefreshing = false
@@ -255,7 +255,7 @@ fun WorkspaceScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "隔离工作区",
+                text = "手机工作区",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = colors.labelPrimary
@@ -284,7 +284,7 @@ fun WorkspaceScreen(
                         if (!isAtRoot) {
                             AppleSecondaryButton(
                                 text = "返回上级",
-                                icon = Icons.Rounded.ArrowBack,
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
                                 verticalPadding = 9.dp,
                                 onClick = {
                                     val parent = File(currentPath).parent ?: "/workspace"
@@ -298,9 +298,14 @@ fun WorkspaceScreen(
                                 icon = Icons.Rounded.RestartAlt,
                                 verticalPadding = 9.dp,
                                 onClick = {
-                                    policyStore.ensureDefaultWorkspaceExists()
-                                    AgentRuntimeService.restart(context)
-                                    onShowToast("正在重启容器并重新挂载工作区...")
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            runCatching { policyStore.ensureDefaultWorkspaceExists() }
+                                        }
+                                        runCatching { AgentRuntimeService.restart(context) }
+                                            .onSuccess { onShowToast("正在重启容器并重新挂载整机存储...") }
+                                            .onFailure { onShowToast("重启服务失败：${it.message}") }
+                                    }
                                 }
                             )
                         }
@@ -351,7 +356,7 @@ fun WorkspaceScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "当前目录为空（默认挂载 /storage/emulated/0/GMH_Workspace -> /workspace）。",
+                            text = "当前目录为空（默认挂载整机存储 /storage/emulated/0 -> /workspace）。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.labelSecondary
                         )
